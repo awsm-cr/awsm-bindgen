@@ -1,0 +1,17 @@
+name: awsm-bindgen
+version: 0.1.0
+
+authors:
+  - Stephen Belanger <admin@stephenbelanger.com>
+
+crystal: '>= 1.18.2'
+
+dependencies:
+  awsm-wit:
+    github: awsm-cr/awsm-wit
+
+targets:
+  awsm-bindgen:
+    main: src/cli.cr
+
+license: MIT
