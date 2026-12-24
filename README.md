@@ -1,5 +1,8 @@
 # awsm-bindgen
 
+> [!WARNING]
+> **Experimental.** Generated bindings are **not** yet connected to the component runtime.
+
 [![CI](https://github.com/awsm-cr/awsm-bindgen/actions/workflows/ci.yml/badge.svg)](https://github.com/awsm-cr/awsm-bindgen/actions/workflows/ci.yml)
 
 Pure-Crystal **WebAssembly Interface Types (WIT) to Crystal** strongly-typed bindings generator built on [`awsm-wit`](https://github.com/awsm-cr/awsm-wit).
