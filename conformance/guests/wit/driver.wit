@@ -3,6 +3,58 @@ package test:driver;
 /// Something to wait for that leaves the other components alone.
 interface pause {
   after: async func(before: future) -> future;
+  /// Returns after some time.
+  milliseconds: async func(count: u32) -> u32;
+}
+
+/// What needs fibers, exceptions, and a garbage collector.
+interface work {
+  /// Returns after some time without the help of others.
+  sleep: async func(milliseconds: u32) -> u32;
+
+  /// Passes values from one call to another. There is no space for values that nobody
+  /// receives.
+  send: async func(value: u32);
+  receive: async func() -> u32;
+
+  /// Starts fibers that wait for `pause`, and returns what they have in common.
+  sum: async func(count: u32) -> u64;
+
+  /// Lets a fiber go on after the function has returned, until `receive` is called.
+  leave: async func(value: u32);
+
+  /// Fibers that only wait for each other and for time to pass.
+  count: func(fibers: u32) -> u32;
+
+  /// Waits for `pause` and for one of its futures, which is impossible.
+  block: func() -> list<string>;
+
+  /// Raises in various ways. Returns what was rescued.
+  rescue-all: func() -> list<string>;
+
+  /// Makes a lot of garbage, and returns how much memory there is.
+  churn: async func(megabytes: u32) -> u64;
+
+  /// Survives collections.
+  resource token {
+    constructor(name: string);
+    name: func() -> string;
+  }
+
+  /// How many tokens were not dropped or finalized, and how many there were.
+  tokens: func() -> tuple<u32, u32>;
+}
+
+world worker {
+  import pause;
+  export work;
+}
+
+/// Tests `work`.
+world boss {
+  import work;
+  /// Returns the number of tests and what went wrong.
+  export check: async func() -> tuple<u32, list<string>>;
 }
 
 /// Tests the functions that `caller` passes on to `implementer`.

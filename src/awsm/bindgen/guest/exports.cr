@@ -115,7 +115,10 @@ module Awsm::Bindgen
       abi = @layouts.signature(signature.function, :lift, async: true)
       path = "[async-lift]#{path}"
       @definitions.definition("fun #{@symbols.next} = #{path.inspect}#{Library.signature(abi.core_type)}") do
-        @definitions.block("Awsm::Bindings::Task.start do |_call|") { write_body(signature, outside, receiver, abi) }
+        @definitions.block("Awsm::Bindings::Task.start do |_task|") do
+          @definitions.line("_call = Awsm::Bindings::Call.new")
+          write_body(signature, outside, receiver, abi)
+        end
       end
       @definitions.definition("fun #{@symbols.next} = #{"[callback]#{path}".inspect}#{Library.signature(CoreTypes::CALLBACK)}") do
         @definitions.line("Awsm::Bindings::Task.resume(p0, p1, p2)")
@@ -174,6 +177,7 @@ module Awsm::Bindgen
       end
       type = ::Awsm::Types::FuncType.new(params, [] of ::Awsm::Types::ValueType)
       core = @library.function("[task-return]#{function.name}", type, outside)
+      @definitions.line("_task.enter")
       @definitions.line(args.empty? ? core : "#{core}(#{args.join(", ")})")
       @definitions.line("_call.free")
     end

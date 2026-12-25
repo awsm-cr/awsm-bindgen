@@ -1,0 +1,131 @@
+# Uses what Crystal needs a runtime for: fibers, exceptions, and garbage collection.
+require "./generated/worker"
+
+alias Pause = Worker::Test::Driver::Pause
+alias Work = Worker::Exports::Test::Driver::Work
+
+class Token
+  include Work::Token
+
+  # How many are alive, and how many there were.
+  class_property alive = 0_u32
+  class_property count = 0_u32
+
+  getter name : String
+
+  def initialize(@name)
+    Token.alive += 1
+    Token.count += 1
+  end
+
+  def drop : Nil
+    Token.alive -= 1
+  end
+end
+
+class Crew
+  include Work::Guest
+
+  @mail = Channel(UInt32).new
+
+  def sleep(milliseconds : UInt32) : UInt32
+    ::sleep milliseconds.milliseconds
+    milliseconds
+  end
+
+  def send(value : UInt32) : Nil
+    @mail.send(value)
+  end
+
+  def receive : UInt32
+    @mail.receive
+  end
+
+  def sum(count : UInt32) : UInt64
+    results = Channel(UInt32).new
+    count.times do |i|
+      spawn { results.send(Pause.milliseconds(i % 7) + i) }
+    end
+    count.times.sum(0_u64) { results.receive }
+  end
+
+  def leave(value : UInt32) : Nil
+    spawn do
+      Pause.milliseconds(5)
+      @mail.send(value)
+    end
+  end
+
+  def count(fibers : UInt32) : UInt32
+    results = Channel(UInt32).new(3)
+    fibers.times do |i|
+      spawn do
+        Fiber.yield
+        ::sleep (i % 3).milliseconds
+        results.send(i)
+      end
+    end
+    found = Set(UInt32).new
+    fibers.times { found << results.receive }
+    found.size.to_u32
+  end
+
+  def block : Array(String)
+    [rescued { Pause.milliseconds(20) }, rescued { Pause.after(Awsm::Bindings::Future(Nil).new { }).read }]
+  end
+
+  private def rescued(&) : String
+    yield
+    "nothing"
+  rescue error
+    error.class.name
+  end
+
+  def rescue_all : Array(String)
+    order = [] of String
+    deep = 200.times.reduce(-> { raise KeyError.new("deep") }) { |inner, _| -> { inner.call; nil } }
+    begin
+      deep.call
+    rescue error : IndexError | KeyError
+      order << "#{error.class}: #{error.message}"
+    else
+      order << "else"
+    ensure
+      order << "ensure"
+    end
+    order << rescued { [1, 2][order.size + 5] }
+    order << rescued { "x".to_i }
+    order << rescued { Int32::MAX + order.size }
+    order << rescued { order.size.as(Int32 | String).as(String) }
+    order << rescued { rescued { raise "inner" }.not_nil!.to_i(36) }
+    failure = Channel(Exception?).new
+    spawn do
+      raise "in a fiber"
+    rescue error
+      failure.send(error)
+    end
+    order << failure.receive.to_s
+    order
+  end
+
+  def churn(megabytes : UInt32) : UInt64
+    kept = {} of String => Array(String)
+    (megabytes * 100).times do |i|
+      # Together these are 10 KB.
+      kept["#{i % 50}"] = Array.new(100) { |j| "#{i} #{j}".ljust(60) }
+      Fiber.yield if i % 100 == 0
+    end
+    raise "wrong content" unless kept.all? { |key, lines| lines.size == 100 && lines.all? { |line| line.to_i(strict: false) % 50 == key.to_i } }
+    GC.stats.heap_size
+  end
+
+  def new_token(name : String) : Work::Token
+    Token.new("#{name}!")
+  end
+
+  def tokens : {UInt32, UInt32}
+    {Token.alive, Token.count}
+  end
+end
+
+Work.implement(Crew.new)

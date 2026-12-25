@@ -41,8 +41,7 @@ module Awsm::Bindings
   # :nodoc:
   # A resource that the component implements by objects of type `T`.
   class ExportedResource(T)
-    # What the component model stores for a resource. Since there is no garbage
-    # collector, objects stay where they are.
+    # What the component model stores the address of for a resource.
     private class Entry(T)
       getter object : T
 
@@ -54,13 +53,19 @@ module Awsm::Bindings
       end
     end
 
+    # All there are, because the garbage collector does not know which ones the
+    # component model has.
+    @entries = Set(Entry(T)).new
+
     # These are the builtins for the resource.
     def initialize(@new : Int32 -> Int32, @representation : Int32 -> Int32, @drop : Int32 -> Nil)
     end
 
     # Makes a handle for the object, to be given away.
     def give(object : T) : Int32
-      @new.call(Pointer(Void).new(Entry(T).new(object).object_id).address.to_u32!.to_i32!)
+      entry = Entry(T).new(object)
+      @entries << entry
+      @new.call(entry.object_id.to_u32!.to_i32!)
     end
 
     # Takes the object out of a handle that was given to the component.
@@ -82,7 +87,7 @@ module Awsm::Bindings
     def destroy(representation : Int32) : Nil
       entry = entry(representation)
       entry.object.drop unless entry.taken?
-      GC.free(Pointer(Void).new(entry.object_id))
+      @entries.delete(entry)
     end
 
     private def entry(representation : Int32) : Entry(T)

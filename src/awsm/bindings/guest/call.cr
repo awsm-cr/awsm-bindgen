@@ -15,8 +15,8 @@ module Awsm::Bindings
 
     # Allocates memory that is freed at the end of the call.
     def allocate(size : Int) : UInt8*
-      piece = LibC.malloc(LibC::SizeT.new(size.to_i64 + HEADER)).as(UInt8*)
-      raise "out of memory" if piece.null?
+      # The collector has to see what the arguments refer to.
+      piece = GC.malloc(LibC::SizeT.new(size.to_i64 + HEADER)).as(UInt8*)
       piece.as(UInt8**).value = @last
       @last = piece
       piece + HEADER
@@ -38,7 +38,7 @@ module Awsm::Bindings
     def free : Nil
       until (piece = @last).null?
         @last = piece.as(UInt8**).value
-        Memory.free(piece)
+        GC.free(piece.as(Void*))
       end
       GC.free(Pointer(Void).new(object_id))
     end

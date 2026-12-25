@@ -159,7 +159,7 @@ awsm-bindgen --guest wit -o src/bindings.cr
 awsm-bindgen build src/lines.cr -o app.wasm --release
 ```
 
-This needs Crystal, and what Crystal lacks for WebAssembly, which is downloaded once: the compiler, linker and C library of the [WASI SDK](https://github.com/WebAssembly/wasi-sdk), and an adapter for the version of WASI that Crystal uses, from [wasmtime](https://github.com/bytecodealliance/wasmtime). These are pinned releases whose hashes are checked. They are kept in `~/.cache/awsm-bindgen`, or in `AWSM_BINDGEN_TOOLS`.
+This needs Crystal, and what Crystal lacks for WebAssembly, which is downloaded once: the compiler, linker and C library of the [WASI SDK](https://github.com/WebAssembly/wasi-sdk), and an adapter for the version of WASI that Crystal uses, from [wasmtime](https://github.com/bytecodealliance/wasmtime). Programs that use `Regex` also get [PCRE2](https://github.com/PCRE2Project/pcre2), which is compiled once. These are pinned releases whose hashes are checked. They are kept in `~/.cache/awsm-bindgen`, or in `AWSM_BINDGEN_TOOLS`.
 
 Programs without a world can be built, too. With `require "awsm-bindgen/runtime"`, the component runs like any other program, as in `awsm run app.wasm`.
 
@@ -180,15 +180,22 @@ Types and names are the same as for hosts, except:
 - `async` functions are called like others, and return when the result is there.
 - An exception that a function does not rescue is printed and ends the instance, as the host cannot rescue it. Return an `Err` instead.
 
+### Fibers, exceptions and memory
+
+Exceptions, fibers and garbage collection work as in other Crystal programs, on any engine with WebAssembly 3.0. Nothing has to be enabled for them.
+
+- Each call of an `async` function has a fiber of its own, so calls proceed while others wait. `spawn`, `sleep`, `Channel` and `select` work in them. Fibers continue after the function has returned; the host is told that the call goes on for as long as they wait for something from outside.
+- Functions that are not `async` can use fibers, too, and wait for them and for time to pass. But the Component Model does not let them wait for the host: an `async` import or a stream that is not ready raises `Awsm::Bindings::WouldBlockError`. Fibers that are left when they return continue during the next call.
+- Fibers of `async` functions sleep by means of `wasi:clocks@0.3.0`, which becomes an import if a program does that.
+
+WebAssembly has no way to look into running functions or to switch between them. So `awsm-bindgen build` changes all functions during which garbage may be collected or other fibers may run: they can save their variables in memory, return, and continue later.
+
 ### Limits
 
-Crystal's support for WebAssembly is incomplete, so for now:
-
-- **Memory is never freed**, apart from that for passing values, as there is no garbage collector. Use an instance for a limited number of calls.
-- There are no fibers. Blocks given to `spawn` never run, and `sleep` traps. While a function waits, other calls of the component wait as well. Streams and futures that a component provides continue whenever it waits for something, and after `async` functions have returned.
-- Functions that are not `async` in WIT cannot wait. If one calls an `async` import that does not return at once, the instance traps. Streams and futures that it returns only continue during the next call of an `async` function.
+- Fibers have a stack of 256 KiB, or what `-Dfiber_stack=BYTES` says. The main one, for functions that are not `async`, has 1 MiB.
+- No fiber can wait in the `drop` of a resource, or while a constant or class variable is initialized. This ends the instance.
+- There are no backtraces, signals, processes or threads.
 - A component cannot lend out its own resources, which would need a `borrow` in what it returns or passes to an import. This raises.
-- `Regex` needs a build of PCRE2 for WebAssembly.
 
 ## Command
 

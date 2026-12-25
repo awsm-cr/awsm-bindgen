@@ -35,6 +35,16 @@ module Awsm::Bindgen
       "command" => "e4ce74157b24d8cfee1c110bf43fa4b036c61483796f7fe6311d42bd818128a6",
     }
 
+    # The library behind `Regex`. It is C, so it is compiled here, once.
+    private PCRE2 = Release.new("pcre2-10.50", "https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.50/pcre2-10.50.tar.gz", "6b82c13aec938cc8187e31d067277160ebd2262524c3ecd2dbf392511d623e4d")
+
+    # Its sources that make up the library for strings of bytes. It has no compiler
+    # for WebAssembly, so patterns are interpreted.
+    private PCRE2_SOURCES = %w(auto_possess chartables chkdint compile compile_cgroup compile_class config context convert dfa_match error extuni find_bracket jit_compile maketables match match_data match_next newline ord2utf pattern_info script_run serialize string_utils study substitute substring tables ucd valid_utf xclass)
+
+    # Files that a configuration script would make of others.
+    private PCRE2_FILES = {"config.h.generic" => "config.h", "pcre2.h.generic" => "pcre2.h", "pcre2_chartables.c.dist" => "pcre2_chartables.c"}
+
     # `directory` is where tools are kept, and `log` is told what is downloaded.
     def initialize(@directory : String = Tools.default_directory, @log : IO = STDERR)
     end
@@ -67,6 +77,21 @@ module Awsm::Bindgen
       File.join(sdk, "share", "wasi-sysroot", "lib", "wasm32-wasip1")
     end
 
+    # A directory with the library that `Regex` needs.
+    def pcre2 : String
+      # What the SDK is belongs to the name, as another one may compile it differently.
+      fetch(PCRE2, "-#{File.basename(sdk)}") do |file, target|
+        directory = "#{target}-source"
+        extract(PCRE2, file, directory)
+        source = File.join(directory, Dir.children(directory).first, "src")
+        PCRE2_FILES.each { |from, to| File.copy(File.join(source, from), File.join(source, to)) }
+        @log.puts "Compiling PCRE2"
+        execute("clang", ["--target=wasm32-wasip1", "-O2", "-w", "-DHAVE_CONFIG_H", "-DPCRE2_CODE_UNIT_WIDTH=8", "-DPCRE2_STATIC", "-DSUPPORT_UNICODE", "-I.", "-c", *PCRE2_SOURCES.map { |name| "pcre2_#{name}.c" }], source)
+        Dir.mkdir(target)
+        execute("llvm-ar", ["rcs", File.join(target, "libpcre2-8.a"), *PCRE2_SOURCES.map { |name| "pcre2_#{name}.o" }], source)
+      end
+    end
+
     # The path of the adapter for a `reactor`, which only has functions that a host
     # calls, or a `command`, which is a program.
     def adapter(kind : String) : String
@@ -77,18 +102,28 @@ module Awsm::Bindgen
     # Returns the only directory in an archive.
     private def unpack(release : Release) : String
       directory = fetch(release) do |file, target|
-        Dir.mkdir(target)
-        status = Process.run("tar", {"-xzf", file, "-C", target}, error: @log)
-        raise BuildError.new("cannot unpack #{release.url}") unless status.success?
+        extract(release, file, target)
       end
       File.join(directory, Dir.children(directory).first)
     end
 
+    private def extract(release : Release, file : String, target : String) : Nil
+      Dir.mkdir(target)
+      status = Process.run("tar", {"-xzf", file, "-C", target}, error: @log)
+      raise BuildError.new("cannot unpack #{release.url}") unless status.success?
+    end
+
+    # Runs a program of the WASI SDK.
+    private def execute(name : String, arguments : Array(String), directory : String) : Nil
+      status = Process.run(program(name), arguments, chdir: directory, output: @log, error: @log)
+      raise BuildError.new("#{name} failed") unless status.success?
+    end
+
     # Returns the path of what the block makes of a downloaded file. That happens in
     # another place first, so that nothing incomplete is used, even when several
-    # programs do this at the same time.
-    private def fetch(release : Release, & : String, String ->) : String
-      target = File.join(@directory, "#{release.name}-#{release.digest[0, 12]}")
+    # programs do this at the same time. `variant` is for what else that depends on.
+    private def fetch(release : Release, variant : String = "", & : String, String ->) : String
+      target = File.join(@directory, "#{release.name}-#{release.digest[0, 12]}#{variant}")
       return target if File.exists?(target)
       Dir.mkdir_p(@directory)
       partial = File.tempname("partial", dir: @directory)

@@ -1,0 +1,116 @@
+class Fiber
+  struct Context
+    # Where the variables that were saved end. Those of functions that are in memory
+    # anyway start at `stack_top`.
+    property frames : UInt32 = 0_u32
+  end
+
+  class StackPool
+    # The size of the stack of a fiber. `-Dfiber_stack=SIZE` changes it.
+    private SIZE = {{ (flag?(:fiber_stack) || 256 * 1024).id }}
+
+    # How many stacks are kept for new fibers.
+    private KEPT = 16
+
+    def checkout : Stack
+      pop? || Stack.new(Crystal::System::Fiber.allocate_stack(SIZE, @protect), SIZE, reusable: true)
+    end
+
+    def release(stack : Stack) : Nil
+      # The fiber is still on it, but does not need it any more.
+      @deque.size < KEPT ? @deque.push(stack) : Awsm::Bindings::Runtime.free_stack(stack)
+    end
+  end
+
+  def self.yield : Nil
+    Fiber.current.enqueue
+    Fiber.suspend
+  end
+
+  # :nodoc:
+  def makecontext(stack_ptr, fiber_main) : Nil
+    @context.stack_top = @stack.bottom
+    @context.frames = @stack.pointer.address.to_u32!
+    @context.resumable = 1
+  end
+
+  # :nodoc:
+  # Goes on with another fiber. This one continues when it is resumed.
+  def self.swapcontext(current_context, new_context) : Nil
+    current_context.value.resumable = 1
+    new_context.value.resumable = 0
+    Awsm::Bindings::Runtime.switch
+  end
+
+  # :nodoc:
+  def awsm_context : Context*
+    pointerof(@context)
+  end
+
+  # :nodoc:
+  # Yields the start and end of each part of the stack that is in use, while the
+  # fiber is not running.
+  def each_stack_part(& : UInt32, UInt32 ->) : Nil
+    return if dead?
+    yield Awsm::Bindings::Runtime.stack_start(self), @context.frames
+    yield @context.stack_top.address.to_u32!, @stack.bottom.address.to_u32!
+  end
+end
+
+# :nodoc:
+class Crystal::Scheduler
+  protected def reschedule : Nil
+    Awsm::Bindings::Runtime.fail_stuck unless awsm_reschedule
+  end
+
+  # :nodoc:
+  # Lets other fibers run. Returns false if nothing will let this one continue.
+  def self.awsm_reschedule : Bool
+    Thread.current.scheduler.awsm_reschedule
+  end
+
+  # :nodoc:
+  def awsm_reschedule : Bool
+    current = @thread.current_fiber
+    fiber = @runnables.shift?
+    if fiber.nil?
+      # Whoever runs the fibers has to wait.
+      current.awsm_context.value.resumable = 1
+      return Awsm::Bindings::Runtime.pause
+    end
+    resume(fiber) unless fiber == current
+    true
+  end
+
+  # :nodoc:
+  # Whether another fiber can run.
+  def self.awsm_runnable? : Bool
+    !Thread.current.scheduler.@runnables.empty?
+  end
+
+  # :nodoc:
+  def awsm_next : Fiber?
+    @runnables.shift?
+  end
+
+  protected def resume(fiber : Fiber) : Nil
+    validate_resumable(fiber)
+    current, @thread.current_fiber = @thread.current_fiber, fiber
+    Fiber.swapcontext(current.awsm_context, fiber.awsm_context)
+  end
+end
+
+# :nodoc:
+module Crystal
+  # :nodoc:
+  # Initializes a constant or class variable. This is done all over the place, so
+  # the initializer is not allowed to wait: otherwise, much more code would have to be
+  # prepared for that.
+  @[NoInline]
+  def self.once(flag : Bool*, initializer : Void*)
+    __awsm_unswitchable
+    Awsm::Bindings::Runtime.unswitchable do
+      Once.exec(flag, &Proc(Nil).new(initializer, Pointer(Void).null))
+    end
+  end
+end

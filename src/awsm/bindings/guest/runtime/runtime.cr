@@ -1,24 +1,311 @@
 lib LibC
   fun abort : NoReturn
+  $__stack_high : UInt8
 end
 
 module Awsm::Bindings
   # :nodoc:
   # What is between the host and the code of a component.
+  #
+  # Here everything can be interrupted (see `Machine`). A fiber runs until it waits for
+  # something, or until garbage has to be collected. Either way, its functions are
+  # left, and their variables are put into memory. So there is only this module on
+  # the stack of WebAssembly whenever another fiber runs.
   module Runtime
-    # Runs the block for a call from the host. An exception that nothing rescues
-    # ends the instance.
+    # What has to be left of a stack for functions to be called. Saved variables are at
+    # the other end.
+    private RESERVE = 1024_u32
+
+    # Addresses below are not used, so that null is not one of a variable.
+    private MAIN_STACK_START = 16_u32
+
+    # Whether the running function can be interrupted.
+    class_getter? interruptible = false
+
+    # Whether it was interrupted because of garbage.
+    class_setter collecting = false
+
+    # Whether something is running that must not wait.
+    @@unswitchable = 0
+
+    # Whether there is another fiber to continue with. It is the current one then.
+    @@switched = false
+
+    # Whether the main fiber waits for something that will not happen.
+    @@stuck = false
+
+    @@finalizer : Fiber?
+    @@freed_stack = uninitialized Void*
+
+    # Runs the block for a call from the host, by the main fiber. It is repeated after
+    # each interruption, so it must only call a function. An exception that nothing
+    # rescues ends the instance.
     @[AlwaysInline]
     def self.enter(& : -> T) : T forall T
+      __awsm_boundary
+      outer = start
+      begin
+        loop do
+          result = yield
+          if Machine.interrupted?
+            Machine.state = 0
+            continue_main
+            Machine.continue
+          else
+            finish(outer)
+            return result
+          end
+        end
+      rescue error
+        fail(error)
+      end
+    end
+
+    # Prepares for the main fiber. Returns whether something was running already, and
+    # whether it could be interrupted: the host calls destructors while a function of
+    # the component drops a resource. Those cannot be interrupted.
+    private def self.start : {Bool, Bool}
+      outer = {@@inside, @@interruptible}
+      @@interruptible = !@@inside
+      unless @@inside
+        @@inside = true
+        Machine.frames = MAIN_STACK_START
+        Machine.limit = MAIN_STACK_START &+ RESERVE
+        if thread = Thread.current?
+          thread.current_fiber = thread.main_fiber
+        end
+      end
+      outer
+    end
+
+    # Whether the host called something that has not returned yet.
+    @@inside = false
+
+    private def self.finish(outer : {Bool, Bool}) : Nil
+      @@inside, @@interruptible = outer
+    end
+
+    # Runs the block for a fiber. It is no use to continue without it.
+    def self.guard(& : ->) : Nil
       yield
     rescue error
       fail(error)
     end
 
+    # Runs the block, which must not be interrupted, because the host has called the
+    # function that uses this while others are not complete.
+    @[AlwaysInline]
+    def self.uninterrupted(& : -> T) : T forall T
+      __awsm_boundary
+      @@interruptible, interruptible = false, @@interruptible
+      result = yield
+      @@interruptible = interruptible
+      result
+    end
+
     @[NoInline]
     private def self.fail(error : Exception) : NoReturn
+      @@interruptible = false
       Crystal::System.print_error "Unhandled exception: %s\n", error.inspect_with_backtrace
       LibC.abort
+    end
+
+    # The other end of the stack of the main fiber.
+    def self.main_stack_end : Void*
+      pointerof(LibC.__stack_high).as(Void*)
+    end
+
+    # Where the variables of a fiber are saved.
+    def self.stack_start(fiber : Fiber) : UInt32
+      start = fiber.@stack.pointer.address.to_u32!
+      start == 0 ? MAIN_STACK_START : start
+    end
+
+    # Lets the main fiber continue where it was interrupted, as soon as possible.
+    @[NoInline]
+    private def self.continue_main : Nil
+      __awsm_boundary
+      main = Thread.current.main_fiber
+      pause_machine(main)
+      collecting = @@collecting
+      after_interruption
+      run_until(main) unless collecting
+      resume_machine(main)
+    end
+
+    private def self.pause_machine(fiber : Fiber) : Nil
+      @@interruptible = false
+      # What runs next has another stack.
+      Machine.limit = 0_u32
+      fiber.awsm_context.value.frames = Machine.frames
+      fiber.awsm_context.value.stack_top = Pointer(Void).new(Machine.stack_pointer.to_u64!)
+    end
+
+    private def self.resume_machine(fiber : Fiber) : Nil
+      Machine.frames = fiber.awsm_context.value.frames
+      Machine.limit = stack_start(fiber) &+ RESERVE
+      @@interruptible = true
+    end
+
+    # Runs other fibers until it is the turn of the given one.
+    private def self.run_until(main : Fiber) : Nil
+      __awsm_boundary
+      loop do
+        if @@switched
+          @@switched = false
+          return if (fiber = Fiber.current) == main
+          run(fiber)
+        elsif fiber = Thread.current.scheduler.awsm_next
+          select_fiber(fiber)
+        elsif !Events.wait
+          # There is nothing to wait for.
+          @@stuck = true
+          main.awsm_context.value.resumable = 0
+          return Thread.current.current_fiber = main
+        end
+      end
+    end
+
+    # Runs all fibers until they wait for something, for a call from the host
+    # that the main fiber has nothing to do with.
+    def self.run_all : Nil
+      __awsm_boundary
+      @@inside = true
+      main = Thread.current.main_fiber
+      main.awsm_context.value.frames = MAIN_STACK_START
+      main.awsm_context.value.stack_top = main_stack_end
+      loop do
+        if @@switched
+          @@switched = false
+          run(Fiber.current)
+        elsif fiber = Thread.current.scheduler.awsm_next
+          select_fiber(fiber)
+        elsif !Events.fire
+          break
+        end
+      end
+      Thread.current.current_fiber = main
+      @@inside = false
+    end
+
+    # Makes a fiber the next one to run.
+    private def self.select_fiber(fiber : Fiber) : Nil
+      fiber.awsm_context.value.resumable = 0
+      Thread.current.current_fiber = fiber
+      @@switched = true
+    end
+
+    # Runs a fiber until it waits or ends.
+    @[NoInline]
+    private def self.run(fiber : Fiber) : Nil
+      __awsm_boundary
+      stack_pointer = Machine.stack_pointer
+      loop do
+        resume_machine(fiber)
+        Machine.stack_pointer = fiber.awsm_context.value.stack_top.address.to_u32!
+        Machine.continue unless Machine.frames == stack_start(fiber)
+        run_fiber(fiber)
+        Machine.state = 0
+        pause_machine(fiber)
+        Machine.stack_pointer = stack_pointer
+        collecting = @@collecting
+        after_interruption
+        break unless collecting
+      end
+    end
+
+    # The first function of a fiber.
+    @[NoInline]
+    private def self.run_fiber(fiber : Fiber) : Nil
+      fiber.run
+    end
+
+    # Collects garbage if that is why everything was interrupted.
+    private def self.after_interruption : Nil
+      __awsm_boundary
+      unless @@freed_stack.null?
+        LibC.free(@@freed_stack)
+        @@freed_stack = Pointer(Void).null
+      end
+      return unless @@collecting
+      @@collecting = false
+      Collector.run
+      run_finalizers if Collector.finalizers?
+    end
+
+    # Finalizers have a fiber of their own. The one that was interrupted goes on
+    # afterwards.
+    private def self.run_finalizers : Nil
+      __awsm_boundary
+      return if @@finalizing
+      @@finalizing = true
+      current = Fiber.current
+      held = @@unswitchable
+      @@unswitchable = 0
+      fiber = @@finalizer ||= Fiber.new("finalizers") do
+        loop do
+          Collector.finalize
+          @@finalizing = false
+          Runtime.pause
+        end
+      end
+      Thread.current.current_fiber = fiber
+      fiber.awsm_context.value.resumable = 0
+      run(fiber)
+      if @@switched
+        # A finalizer let another one go first.
+        @@switched = false
+        Fiber.current.enqueue
+      end
+      Thread.current.current_fiber = current
+      @@unswitchable = held
+    end
+
+    @@finalizing = false
+
+    # Lets the fiber run that is the current one now.
+    def self.switch : Nil
+      check_switchable
+      @@switched = true
+      __awsm_switch
+    end
+
+    # Interrupts the current fiber until it is resumed. Returns false if that will not
+    # happen.
+    def self.pause : Bool
+      check_switchable
+      __awsm_switch
+      return true unless @@stuck
+      @@stuck = false
+      false
+    end
+
+    private def self.check_switchable : Nil
+      return if @@interruptible && @@unswitchable == 0
+      what = @@interruptible ? "a constant or class variable is initialized" : "a resource is dropped"
+      Crystal::System.print_error "A fiber cannot wait while %s\n", what
+      LibC.abort
+    end
+
+    # Continuing would do harm: whatever the fiber waited for has not happened.
+    def self.fail_stuck : NoReturn
+      Crystal::System.print_error "All fibers wait, and nothing can wake them: functions that are not asynchronous can only wait for other fibers and for time to pass\n"
+      LibC.abort
+    end
+
+    # Yields while no other fiber can run.
+    def self.unswitchable(&) : Nil
+      @@unswitchable &+= 1
+      begin
+        yield
+      ensure
+        @@unswitchable &-= 1
+      end
+    end
+
+    # Frees the stack of the current fiber as soon as it is not running any more.
+    def self.free_stack(stack : Fiber::Stack) : Nil
+      @@freed_stack = stack.pointer
     end
   end
 end

@@ -2,9 +2,10 @@ module Awsm::Bindings
   # :nodoc:
   # Reads and writes values as they are in the memory of a component.
   #
-  # What the component receives is in memory that was allocated for it. Reading
-  # takes that over: it is freed once its content has been converted. What the
-  # component passes on is only borrowed, and has to stay until the call is over.
+  # What the component receives is in memory that was allocated for it by
+  # `cabi_realloc`. Reading takes that over: it is freed once its content has been
+  # converted. What the component passes on is only borrowed, and has to stay until the
+  # call is over.
   module Memory
     def self.address(pointer : Pointer) : Int32
       pointer.address.to_u32!.to_i32!
@@ -15,7 +16,7 @@ module Awsm::Bindings
     end
 
     def self.free(pointer : UInt8*) : Nil
-      LibC.free(pointer.as(Void*))
+      GC.free(pointer.as(Void*))
     end
 
     # Frees what the canonical ABI allocated. Nothing is for no bytes.
@@ -73,7 +74,11 @@ module Awsm::Bindings
     end
 
     def self.bytes(address : Int32, size : Int32) : Bytes
-      size == 0 ? Bytes.empty : Bytes.new(pointer(address), size)
+      return Bytes.empty if size == 0
+      bytes = Bytes.new(pointer(address), size)
+      # The host does not cause collections when it allocates.
+      Runtime::Heap.collect?
+      bytes
     end
 
     # Reads a list. The block reads an element of `size` bytes.

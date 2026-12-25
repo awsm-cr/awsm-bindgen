@@ -9,6 +9,10 @@ crystal: '>= 1.18.2'
 dependencies:
   awsm-component-runtime:
     github: awsm-cr/awsm-component-runtime
+  awsm-opt:
+    github: awsm-cr/awsm-opt
+  awsm-validator:
+    github: awsm-cr/awsm-validator
   awsm-wit:
     github: awsm-cr/awsm-wit
 

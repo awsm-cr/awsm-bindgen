@@ -17,6 +17,11 @@ class Stand
   def after(before : Awsm::Bindings::Future(Nil)) : Awsm::Bindings::Future(Nil)
     Awsm::Bindings::Future(Nil).new { before.read }
   end
+
+  def milliseconds(count : UInt32) : UInt32
+    sleep count.milliseconds
+    count
+  end
 end
 
 STAND = Stand.new

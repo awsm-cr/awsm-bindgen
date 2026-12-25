@@ -30,7 +30,7 @@ module Awsm::Bindings
       producer = @producer || raise "the future was passed on already"
       @producer = nil
       reader, writer = endpoint.ends
-      Task.current.add(FutureProducer(T).new(writer, endpoint, producer))
+      Task.provide { Future.send(writer, endpoint, producer) }
       reader
     end
 
@@ -47,7 +47,7 @@ module Awsm::Bindings
       call = Call.new
       memory = call.allocate(endpoint.size)
       handle = release
-      endpoint.receive(handle, memory, 1)
+      endpoint.receive(handle, memory, 1, call)
       endpoint.drop_readable(handle)
       value = endpoint.load(memory, call)
       call.free
@@ -60,27 +60,15 @@ module Awsm::Bindings
       @producer = nil
       @endpoint.try(&.drop_readable(release)) unless @handle == 0
     end
-  end
 
-  # :nodoc:
-  class FutureProducer(T) < Task::Producer
-    getter handle : Int32
-    @call = Call.new
-
-    def initialize(@handle : Int32, @endpoint : Endpoint(T), @producer : Proc(T))
-    end
-
-    def produce : Bool
-      memory = @call.allocate(@endpoint.size)
-      @endpoint.store(@producer.call, memory, @call)
-      result = @endpoint.write(@handle, memory, 1)
-      result == Task::BLOCKED || taken(result)
-    end
-
-    def taken(result : Int32) : Bool
-      @endpoint.drop_writable(@handle)
-      @call.free
-      false
+    # :nodoc:
+    def self.send(handle : Int32, endpoint : Endpoint(T), producer : Proc(T)) : Nil
+      call = Call.new
+      memory = call.allocate(endpoint.size)
+      endpoint.store(producer.call, memory, call)
+      endpoint.send(handle, memory, 1, call)
+      endpoint.drop_writable(handle)
+      call.free
     end
   end
 end

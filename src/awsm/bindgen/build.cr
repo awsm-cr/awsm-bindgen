@@ -1,7 +1,9 @@
 require "option_parser"
 require "../../awsm-bindgen"
+require "awsm-opt"
 require "./build/llvm_ir"
 require "./build/tools"
+require "./build/interruption"
 require "./build/builder"
 
 module Awsm::Bindgen

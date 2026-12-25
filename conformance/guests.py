@@ -6,6 +6,8 @@
 - `driver` passes edge values of every type to a `caller`, which passes them on to
   an `implementer`, and compares what comes back. The composed component runs in
   wasmtime, with each combination of guests in Crystal and in Rust, and in awsm.
+- `boss` calls functions of `worker`, several at once, which use fibers, exceptions,
+  and a lot of memory. The composed component runs in both, too.
 
 Every component has to be valid for `wasm-tools`. This is done with and without
 optimizations. Any failure fails the run. Needs crystal and `wasm-tools` on PATH (or WASM_TOOLS); everything else is fetched.
@@ -26,11 +28,13 @@ from toolchain import Toolchain, wasmtime
 HERE = os.path.dirname(os.path.abspath(__file__))
 KINDS = os.path.join(corpus.SHARD, "spec", "guests", "wit")
 RUST = os.path.join(corpus.SHARD, "spec", "guests")
-WORLDS = {"caller": KINDS, "implementer": KINDS, "driver": os.path.join(HERE, "guests", "wit"), "environment": os.path.join(HERE, "guests", "wit")}
+WORLDS = {"caller": KINDS, "implementer": KINDS, "driver": os.path.join(HERE, "guests", "wit"), "environment": os.path.join(HERE, "guests", "wit"),
+          "boss": os.path.join(HERE, "guests", "wit"), "worker": os.path.join(HERE, "guests", "wit")}
 # Proposals that wasmtime does not enable by itself.
 FEATURES = ["async", "map", "error-context", "fixed-length-lists", "accessors"]
-# What `driver` returns: the number of its checks and no failures.
+# What `driver` and `boss` return: the number of their checks and no failures.
 CHECKS = 39
+CREW_CHECKS = 14
 # Programs that this needs.
 SOURCES = {"bindgen": "../src/main.cr", "compose": "compose.cr", "guests_spec": "guests_spec.cr"}
 MODES = {"debug": [], "release": ["--release"]}
@@ -48,7 +52,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--work", default=os.path.join(HERE, ".work"), help="where inputs are kept")
     parser.add_argument("--jobs", type=int, default=min(6, os.cpu_count() or 1), help="compilers to run at once")
+    parser.add_argument("--mode", choices=MODES, help="only build this way, instead of with and without optimizations")
     options = parser.parse_args()
+    modes = [options.mode] if options.mode else list(MODES)
     tools = os.environ.get("WASM_TOOLS", "wasm-tools")
     work = os.path.abspath(options.work)
     output = os.path.join(work, "components")
@@ -84,26 +90,33 @@ def main():
         list(map(generate, WORLDS.items()))
         for world in WORLDS:
             shutil.copy(os.path.join(HERE, "guests", f"{world}.cr"), output)
-        for mode in MODES:
+        for mode in modes:
             os.makedirs(os.path.join(output, mode))
-        list(pool.map(build, itertools.product(WORLDS, MODES)))
+        list(pool.map(build, itertools.product(WORLDS, modes)))
         compose, specs = programs["compose"].result(), programs["guests_spec"].result()
-    print(f"built {len(WORLDS) * len(MODES)} components ({time.time() - start:.0f} s)", flush=True)
+    print(f"built {len(WORLDS) * len(modes)} components ({time.time() - start:.0f} s)", flush=True)
 
     failures = []
     engine = [wasmtime(work), "run", "-W", ",".join(f"component-model-{name}" for name in FEATURES), "--invoke", "check()"]
-    for mode in MODES:
+
+    def check(label, composed, count):
+        run([tools, "validate", "--features", "all", composed])
+        result = subprocess.run([*engine, composed], capture_output=True, text=True, timeout=60)
+        print(f"wasmtime, {label}: {result.stdout.strip()}")
+        if result.returncode != 0 or result.stdout.strip() != f"({count}, [])":
+            failures.append(f"wasmtime, {label}: {result.stdout}{result.stderr[-3000:]}")
+
+    for mode in modes:
         directory = os.path.join(output, mode)
         for caller, implementer in itertools.product((directory, RUST), repeat=2):
             label = f"{mode}: {'Rust' if caller == RUST else 'Crystal'} caller, {'Rust' if implementer == RUST else 'Crystal'} implementer"
             composed = os.path.join(directory, "composed.wasm" if RUST not in (caller, implementer) else "mixed.wasm")
             run([compose, composed, *(os.path.join(at, f"{world}.wasm") for at, world in ((directory, "driver"), (caller, "caller"), (implementer, "implementer"), (directory, "environment")))])
-            run([tools, "validate", "--features", "all", composed])
-            result = subprocess.run([*engine, composed], capture_output=True, text=True, timeout=60)
-            print(f"wasmtime, {label}: {result.stdout.strip()}")
-            if result.returncode != 0 or result.stdout.strip() != f"({CHECKS}, [])":
-                failures.append(f"wasmtime, {label}: {result.stdout}{result.stderr[-3000:]}")
-        result = subprocess.run([specs], capture_output=True, text=True, timeout=120, env={**os.environ, "AWSM_GUESTS": directory, "CHECKS": str(CHECKS)})
+            check(label, composed, CHECKS)
+        crew = os.path.join(directory, "crew.wasm")
+        run([compose, crew, *(os.path.join(directory, f"{world}.wasm") for world in ("boss", "worker", "environment", "implementer"))])
+        check(f"{mode}: fibers", crew, CREW_CHECKS)
+        result = subprocess.run([specs], capture_output=True, text=True, timeout=120, env={**os.environ, "AWSM_GUESTS": directory, "CHECKS": str(CHECKS), "CREW_CHECKS": str(CREW_CHECKS)})
         summary = re.search(r"\d+ examples, .*", result.stdout)
         print(f"awsm, {mode}: {summary and summary[0]}")
         if result.returncode != 0 or not summary:

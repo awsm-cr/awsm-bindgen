@@ -64,7 +64,8 @@ module Awsm::Bindings
       producer = @producer || raise "the stream was passed on already"
       @producer = nil
       reader, writer = endpoint.ends
-      Task.current.add(StreamProducer(T).new(writer, endpoint, producer, @on_close))
+      on_close = @on_close
+      Task.provide { StreamProducer(T).new(writer, endpoint, producer, on_close).run }
       reader
     end
 
@@ -111,7 +112,7 @@ module Awsm::Bindings
       items = call.allocate(max.to_i64 * endpoint.size)
       result = nil
       until result || @handle == 0
-        status = endpoint.receive(@handle, items, max)
+        status = endpoint.receive(@handle, items, max, call)
         count = status.to_u32!.>>(Endpoint::COUNT).to_i32!
         result = yield items, count, endpoint, call if count > 0
         close unless status & 0xf == Endpoint::COMPLETED
@@ -122,39 +123,33 @@ module Awsm::Bindings
   end
 
   # :nodoc:
-  class StreamProducer(T) < Task::Producer
-    getter handle : Int32
-    @items = Pointer(UInt8).null
-    @rest = 0
-    @call : Call?
-
+  # Writes the elements of a stream that was passed on.
+  class StreamProducer(T)
     def initialize(@handle : Int32, @endpoint : Endpoint(T), @producer : Proc(Array(T) | Slice(T) | Nil), @on_close : Proc(Nil)?)
     end
 
-    def produce : Bool
-      loop do
-        return finish if @rest == 0 && !prepare
-        result = @endpoint.write(@handle, @items, @rest)
-        return true if result == Task::BLOCKED
-        return finish unless advance(result)
-      end
-    end
-
-    def taken(result : Int32) : Bool
-      advance(result) ? produce : finish
-    end
-
-    # Puts the next elements into memory. Returns false at the end.
-    private def prepare : Bool
+    def run : Nil
       while items = @producer.call
         next if items.empty?
-        @call.try(&.free)
-        @call = call = Call.new
-        @rest = items.size
-        @items = store(items, call)
-        return true
+        call = Call.new
+        taken = write(store(items, call), items.size, call)
+        call.free
+        break unless taken
       end
-      false
+      @endpoint.drop_writable(@handle)
+      @on_close.try(&.call)
+    end
+
+    # Returns false if the other side needs no more.
+    private def write(items : UInt8*, count : Int32, call : Call) : Bool
+      until count == 0
+        result = @endpoint.send(@handle, items, count, call)
+        taken = result.to_u32!.>>(Endpoint::COUNT).to_i32!
+        count -= taken
+        items += taken * @endpoint.size
+        return false unless result & 0xf == Endpoint::COMPLETED
+      end
+      true
     end
 
     private def store(items : Array(T) | Slice(T), call : Call) : UInt8*
@@ -166,22 +161,6 @@ module Awsm::Bindings
         items.each_with_index { |item, i| @endpoint.store(item, memory + i * size, call) }
         memory
       {% end %}
-    end
-
-    # Returns whether the other side may take more.
-    private def advance(result : Int32) : Bool
-      count = result.to_u32!.>>(Endpoint::COUNT).to_i32!
-      @rest -= count
-      @items += count * @endpoint.size
-      result & 0xf == Endpoint::COMPLETED
-    end
-
-    private def finish : Bool
-      @endpoint.drop_writable(@handle)
-      @call.try(&.free)
-      @call = nil
-      @on_close.try(&.call)
-      false
     end
   end
 end

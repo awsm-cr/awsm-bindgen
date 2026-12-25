@@ -39,7 +39,7 @@ module Awsm::Bindgen
       Dir.mkdir(directory)
       begin
         module_path = link(directory, compile(directory))
-        core = File.open(module_path, &.getb_to_end)
+        core = interruptible(File.open(module_path, &.getb_to_end))
         File.write(output, @options.core? ? core : component(core))
       ensure
         FileUtils.rm_rf(directory)
@@ -80,22 +80,52 @@ module Awsm::Bindgen
     private def link(directory : String, libraries : Array(String)) : String
       output = File.join(directory, "program.wasm")
       entry = @component ? "--no-entry" : "--entry=_start"
-      run(@tools.program("wasm-ld"), [File.join(directory, "program.o"), "-o", output, entry, *STACK, "-L#{@tools.libraries}", *@options.link_flags, *libraries, "-lc", @tools.builtins])
+      run(@tools.program("wasm-ld"), [File.join(directory, "program.o"), "-o", output, entry, *STACK, *Interruption::EXPORTS.map { |name| "--export=#{name}" }, "-L#{@tools.libraries}", *@options.link_flags, *regex(libraries), *libraries, "-lc", @tools.builtins])
       output
+    end
+
+    # Where the library for `Regex` is, if a program uses that.
+    private def regex(libraries : Array(String)) : Array(String)
+      libraries.includes?("-lpcre2-8") ? ["-L#{@tools.pcre2}"] : [] of String
+    end
+
+    # Changes the module so that it can have fibers and collect garbage.
+    private def interruptible(core : Bytes) : Bytes
+      mod = Binary::Parser.parse(core)
+      Interruption.apply(mod)
+      Binary::Encoder.encode(mod)
     end
 
     private def component(core : Bytes) : Bytes
       kind = @component ? "reactor" : "command"
       adapter = File.open(@tools.adapter(kind), &.getb_to_end)
-      core = with_world(core) unless Component::WIT::Componentizer.metadata?(Binary::Parser.parse(core))
+      mod = Binary::Parser.parse(core)
+      # What a program needs besides this and how it is run is up to the adapter.
+      core = with_world(core, "program", "package awsm:program; world program {}") unless Component::WIT::Componentizer.metadata?(mod)
+      core = with_world(core, "timers", TIMERS) if mod.imports.any? { |import| import.module_name == CLOCK }
       Component::WIT::Componentizer.componentize(core, {"wasi_snapshot_preview1" => adapter})
     end
 
-    # Says that a program was written for a world without anything. What it needs and
-    # how it is run is up to the adapter.
-    private def with_world(core : Bytes) : Bytes
-      name = "#{Component::WIT::ModuleMetadata::SECTION}:program"
-      world = Component::WIT.parse("package awsm:program; world program {}").world(nil)
+    # What fibers of asynchronous functions need to sleep.
+    private CLOCK  = "wasi:clocks/monotonic-clock@0.3.0"
+    private TIMERS = <<-WIT
+      package awsm:runtime;
+
+      world timers {
+        import #{CLOCK};
+      }
+
+      package wasi:clocks@0.3.0 {
+        interface monotonic-clock {
+          wait-for: async func(how-long: u64);
+        }
+      }
+      WIT
+
+    # Says that a program was written for a world, too.
+    private def with_world(core : Bytes, name : String, wit : String) : Bytes
+      name = "#{Component::WIT::ModuleMetadata::SECTION}:awsm-#{name}"
+      world = Component::WIT.parse(wit).world(nil)
       content = IO::Memory.new
       LEB128.write_u32(content, name.bytesize.to_u32)
       content << name

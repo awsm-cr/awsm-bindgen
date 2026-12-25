@@ -28,10 +28,17 @@ module Awsm::Bindings
     end
 
     # Reads up to `count` elements, and waits for them if necessary. Returns the
-    # result.
-    def receive(handle : Int32, to : UInt8*, count : Int32) : Int32
+    # result. The memory belongs to `call`.
+    def receive(handle : Int32, to : UInt8*, count : Int32, call : Call) : Int32
       result = read(handle, to, count)
-      result == Task::BLOCKED ? Task.current.wait(handle) : result
+      result == Task::BLOCKED ? Task.wait(handle, call) : result
+    end
+
+    # Writes elements, and waits until the other side has taken some of them.
+    # Returns the result.
+    def send(handle : Int32, from : UInt8*, count : Int32, call : Call) : Int32
+      result = write(handle, from, count)
+      result == Task::BLOCKED ? Task.wait(handle, call) : result
     end
   end
 end

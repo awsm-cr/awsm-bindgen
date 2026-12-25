@@ -66,7 +66,7 @@ module Awsm::Bindgen
       end
       call = args.empty? ? core : "#{core}(#{args.join(", ")})"
       if function.async?
-        @output.line("#{types.bindings("Task")}.current.finish(#{call})")
+        @output.line("#{types.bindings("Task")}.finish(#{call}, #{simple ? "nil" : "_call"})")
       elsif result && !returned
         @output.line("_result = #{call}") unless simple
         returned = values.receive([result], [simple ? call : "_result"])[0]

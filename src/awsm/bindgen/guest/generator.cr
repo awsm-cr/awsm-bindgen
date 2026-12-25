@@ -64,6 +64,8 @@ module Awsm::Bindgen
     protected def write_rest(output : Output) : Nil
       output.gap
       @definitions.to_s.each_line { |line| line.empty? ? output.gap : output.line(line) }
+      asynchronous = @plan.functions.any?(&.async?) || @plan.exports.any?(&.functions.any?(&.async?))
+      output.line("Awsm::Bindings::Task.support_timers") if asynchronous
       output.gap
       output.comment("The type of the world, for tools that make a component of the module.")
       name = @symbols.metadata

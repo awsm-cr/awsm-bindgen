@@ -53,6 +53,8 @@ module Awsm::Bindgen
       declare ptr @llvm.wasm.get.exception(token)
       declare i32 @llvm.wasm.get.ehselector(token)
       module asm ".tagtype __cpp_exception i32\\0A.globl __cpp_exception\\0A__cpp_exception:"
+      module asm ".globaltype __stack_pointer, i32"
+      #{%w(state frames limit quiet).join('\n') { |name| %(module asm ".globaltype __awsm_#{name}, i32\\0A.globl __awsm_#{name}\\0A__awsm_#{name}:") }}
       IR
 
     # Functions that Crystal exports although only the program itself calls them.
