@@ -52,7 +52,9 @@ module Awsm::Bindgen
     end
 
     private def self.fail(stderr : IO, message : String?) : Int32
-      stderr.puts "awsm-bindgen: #{message}"
+      # Messages quote files, which could contain sequences that control a terminal.
+      printable = message.to_s.scrub.gsub { |char| char.printable? || char.in?('\n', '\t') ? char : char.unicode_escape }
+      stderr.puts "awsm-bindgen: #{printable}"
       1
     end
   end

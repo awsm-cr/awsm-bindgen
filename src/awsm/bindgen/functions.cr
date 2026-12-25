@@ -12,7 +12,8 @@ module Awsm::Bindgen
     # `variables` those that parameters must not have.
     def initialize(@function : WIT::Function, methods : Names, variables : Enumerable(String) = [] of String)
       @name = methods.allocate(Signature.base_name(@function))
-      names = Names.new(Names::KEYWORDS + variables.to_a)
+      # Methods pass the handle of their object on, which is a method as well.
+      names = Names.new(Names::KEYWORDS + ["handle"] + variables.to_a)
       params = @function.kind.method? ? @function.params[1..] : @function.params
       @params = params.map { |param| {names.allocate(Names.method(param.name)), param.type} }
     end

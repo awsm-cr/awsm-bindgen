@@ -45,6 +45,7 @@ module Awsm::Bindgen
     # Yields the streams and futures in a type along with the unit in which names
     # have a meaning, in the order in which builtins count them.
     private def each(type : WIT::Type, unit : Unit, &block : Type, Unit ->) : Nil
+      @plan.count_type
       return if type.is_a?(WIT::OwnType | WIT::BorrowType)
       if type.is_a?(WIT::TypeDef)
         unit = @plan.owner(type, unit)

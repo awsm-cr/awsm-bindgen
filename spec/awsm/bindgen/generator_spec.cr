@@ -58,6 +58,24 @@ describe Awsm::Bindgen do
     code.should contain "abstract def initialize_(caller : Awsm::Component::Caller) : Nil"
   end
 
+  it "calls methods on their object, whatever their parameters are called" do
+    world = Awsm::Component::WIT.parse(<<-WIT).world
+      package a:b;
+      interface i { resource r { m: func(handle: borrow<r>, other: borrow<r>); } }
+      world w { import i; export i; }
+      WIT
+    Awsm::Bindgen.generate(world).should contain %("a:b/i#[method]r.m", handle, handle_.handle, other.handle)
+    Awsm::Bindgen.generate(world, guest: true).should contain "(handle, handle_.handle, other.handle)"
+  end
+
+  it "refuses types that are small in WIT and enormous in Crystal" do
+    types = (1..19).join('\n') { |i| "type t#{i} = tuple<t#{i - 1}, t#{i - 1}>;" }
+    world = Awsm::Component::WIT.parse("package a:b; world w { type t0 = u8; #{types} import f: func(x: t19); export g: func(x: t19); }").world
+    {true, false}.each do |guest|
+      expect_raises(Awsm::Component::WIT::ResolutionError, "too large") { Awsm::Bindgen.generate(world, guest: guest) }
+    end
+  end
+
   it "names exported interfaces by their packages if they share a name" do
     code = generate(<<-WIT)
       package a:b;

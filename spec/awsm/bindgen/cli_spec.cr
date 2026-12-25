@@ -64,6 +64,14 @@ describe Awsm::Bindgen::CLI do
     output.should contain "--module=NAME"
   end
 
+  it "escapes what could control a terminal" do
+    with_files({"app.wit" => "package a:b; world \e]0;title\a {}"}) do |directory|
+      errors = run(directory)[2]
+      errors.should_not contain '\e'
+      errors.chars.none? { |char| char.control? && char != '\n' }.should be_true
+    end
+  end
+
   it "reports errors" do
     with_files({"app.wit" => "package a:b; world w {"}) do |directory|
       {

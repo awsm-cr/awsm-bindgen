@@ -46,6 +46,7 @@ module Awsm::Bindgen
     # Reads a value from an address. `depth` makes variables of nested blocks
     # differ.
     def load(type : WIT::Type, from : String, depth : Int32 = 1) : String
+      @plan.count_type
       item = "_v#{depth}"
       case type
       in Primitive
@@ -109,6 +110,7 @@ module Awsm::Bindgen
 
     # Writes an expression of the Crystal type to an address.
     def store(type : WIT::Type, value : String, to : String, depth : Int32 = 1) : String
+      @plan.count_type
       item = "_v#{depth}"
       case type
       in Primitive

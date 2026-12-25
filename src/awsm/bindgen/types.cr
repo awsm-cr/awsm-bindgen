@@ -28,6 +28,7 @@ module Awsm::Bindgen
 
     # The Crystal type for a WIT type; `Nil` for none.
     def crystal(type : WIT::Type?) : String
+      @plan.count_type
       case type
       in Nil             then external("Nil")
       in Primitive       then primitive(type)

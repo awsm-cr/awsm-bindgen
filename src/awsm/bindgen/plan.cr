@@ -51,6 +51,20 @@ module Awsm::Bindgen
       end
     end
 
+    # Uses of types that may be written. Types without a name are written out
+    # wherever they are used, so a few of them can stand for more code than fits in
+    # memory.
+    private MAX_TYPES = 2_000_000
+
+    @types = 0
+
+    # Accounts for writing a type once. Raises `WIT::ResolutionError` if there are
+    # too many.
+    def count_type : Nil
+      @types += 1
+      raise WIT::ResolutionError.new("the types of world `#{@world.name}` are too large when written out") if @types > MAX_TYPES
+    end
+
     # The unit that a type belongs to when it is used in the given one.
     def owner(type : WIT::TypeDef, unit : Unit) : Unit
       owner = type.owner

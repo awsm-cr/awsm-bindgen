@@ -26,6 +26,7 @@ module Awsm::Bindgen
     # Converts the runtime's value to the Crystal type. `depth` makes variables of
     # nested blocks differ.
     def lift(type : WIT::Type, value : String, depth : Int32 = 1) : String
+      @plan.count_type
       item = "_v#{depth}"
       case type
       in Primitive    then "#{value}.as(#{primitive(type)})"
@@ -72,6 +73,7 @@ module Awsm::Bindgen
 
     # Converts an expression of the Crystal type to the runtime's value.
     def lower(type : WIT::Type, value : String, depth : Int32 = 1) : String
+      @plan.count_type
       item = "_v#{depth}"
       case type
       in Primitive    then value
