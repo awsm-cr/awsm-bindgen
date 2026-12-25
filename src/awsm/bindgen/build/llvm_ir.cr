@@ -70,6 +70,7 @@ module Awsm::Bindgen
     private OWN = /\A@"Awsm::Bindings::Runtime::(?:Heap|Collector)::[^"]*" = .*\bglobal /
 
     @own = [] of String
+    @procs = Procs.new
 
     # The lines of a function, and labels that stand for others since a landing pad
     # was replaced.
@@ -78,7 +79,8 @@ module Awsm::Bindgen
     @label = ""
     @count = 0
 
-    def self.rewrite(input : IO, output : IO, component : Bool) : Nil
+    # Returns the names of what the linker has to export for `Procs`.
+    def self.rewrite(input : IO, output : IO, component : Bool) : Array(String)
       new(output, component).rewrite(input)
     end
 
@@ -86,7 +88,9 @@ module Awsm::Bindgen
     private def initialize(@output : IO, @component : Bool)
     end
 
-    protected def rewrite(input : IO) : Nil
+    protected def rewrite(input : IO) : Array(String)
+      @procs.add_functions(input)
+      input.rewind
       inside = false
       input.each_line do |line|
         if inside
@@ -109,6 +113,7 @@ module Awsm::Bindgen
       end
       write_own unless @own.empty?
       @output.puts DECLARATIONS
+      @procs.write(@output)
     end
 
     # Data stays in this order.
@@ -135,7 +140,7 @@ module Awsm::Bindgen
       elsif match = line.match(LABEL)
         @label = match[1]
       end
-      @function << line
+      @function << @procs.rewrite(line)
     end
 
     # Replaces a landing pad.

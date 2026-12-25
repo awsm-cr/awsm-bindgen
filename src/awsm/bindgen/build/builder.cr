@@ -75,7 +75,7 @@ module Awsm::Bindgen
       linker = run(ENV["CRYSTAL"]?.presence || "crystal", command, environment)
       @component = component?("#{base}.ll")
       File.open("#{base}.ll") do |input|
-        File.open("#{base}.rewritten.ll", "w") { |output| LLVMIR.rewrite(input, output, @component) }
+        File.open("#{base}.rewritten.ll", "w") { |output| @exports = LLVMIR.rewrite(input, output, @component) }
       end
       run(@tools.program("clang"), [*TARGET, @options.release? ? "-O3" : "-O1", "-Wno-override-module", "-c", "#{base}.rewritten.ll", "-o", "#{base}.o"])
       # Commands that look for a library fall back to its usual name.
@@ -85,10 +85,13 @@ module Awsm::Bindgen
 
     @component = false
 
+    # What the linker has to export besides what `Interruption` needs.
+    @exports = [] of String
+
     private def link(directory : String, libraries : Array(String)) : String
       output = File.join(directory, "program.wasm")
       entry = @component ? "--no-entry" : "--entry=_start"
-      run(@tools.program("wasm-ld"), [File.join(directory, "program.o"), "-o", output, entry, *STACK, *Interruption::EXPORTS.map { |name| "--export=#{name}" }, "-L#{@tools.libraries}", *@options.link_flags, *regex(libraries), *libraries, "-lc", @tools.builtins])
+      run(@tools.program("wasm-ld"), [File.join(directory, "program.o"), "-o", output, entry, *STACK, *(Interruption::EXPORTS.to_a + @exports).map { |name| "--export=#{name}" }, "-L#{@tools.libraries}", *@options.link_flags, *regex(libraries), *libraries, "-lc", @tools.builtins])
       output
     end
 
@@ -100,6 +103,7 @@ module Awsm::Bindgen
     # Changes the module so that it can have fibers and collect garbage.
     private def interruptible(core : Bytes) : Bytes
       mod = Binary::Parser.parse(core)
+      Procs.link(mod)
       Interruption.apply(mod)
       Binary::Encoder.encode(mod)
     end
