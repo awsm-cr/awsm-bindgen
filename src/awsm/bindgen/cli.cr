@@ -10,6 +10,7 @@ module Awsm::Bindgen
       world = module_name = output = nil
       features = [] of String
       dependencies = [] of String
+      external = [] of String
       paths = [] of String
       done = guest = false
       parser = OptionParser.new do |parser|
@@ -26,6 +27,7 @@ module Awsm::Bindgen
         parser.on("-m NAME", "--module=NAME", "The Crystal module, instead of one named after the world") { |value| module_name = value }
         parser.on("-o FILE", "--output=FILE", "Write to the file instead of standard output") { |value| output = value }
         parser.on("-d PATH", "--dependency=PATH", "Another WIT package that PATH refers to") { |value| dependencies << value }
+        parser.on("--external=NAMES", "What something else provides to the linker of the host: interfaces, packages or namespaces, such as wasi") { |value| external.concat(value.split(',', remove_empty: true)) }
         parser.on("--features=NAMES", "Include definitions that are @unstable") { |value| features.concat(value.split(',', remove_empty: true)) }
         parser.on("-h", "--help", "Print this help") do
           stdout.puts parser
@@ -38,7 +40,7 @@ module Awsm::Bindgen
       return fail(stderr, "expected one path, see --help") unless paths.size == 1
 
       resolution = Component::WIT.load(paths[0], dependencies, features)
-      bindings = Bindgen.generate(resolution.world(world), module_name, guest: guest)
+      bindings = Bindgen.generate(resolution.world(world), module_name, guest: guest, external: external)
       if path = output
         File.write(path, bindings)
       else

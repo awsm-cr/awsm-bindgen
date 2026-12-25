@@ -65,6 +65,7 @@ module Awsm::Bindgen
     end
 
     private def lift_handle(resource : WIT::TypeDef, value : String, method : String) : String
+      return "#{value}.as(#{runtime("Resource")})" if external?(resource)
       return "#{name(resource)}::TYPE.#{method}(#{value})" unless exported?(resource)
       "#{name(resource)}.new(#{value}.as(#{runtime("Resource")}), #{@context})"
     end
@@ -112,6 +113,7 @@ module Awsm::Bindgen
     end
 
     private def lower_handle(resource : WIT::TypeDef, value : String, method : String) : String
+      return method == "borrow" ? "#{value}.borrow" : value if external?(resource)
       exported?(resource) ? "#{value}.handle" : "#{name(resource)}::TYPE.#{method}(#{value})"
     end
 

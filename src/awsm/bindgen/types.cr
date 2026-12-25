@@ -84,6 +84,11 @@ module Awsm::Bindgen
       structure(type.element) == Primitive::U8
     end
 
+    # Whether something else than the bindings implements the resource.
+    protected def external?(resource : WIT::TypeDef) : Bool
+      @plan.original(resource, @unit)[1].external?
+    end
+
     # Whether the component implements the resource, rather than the host.
     protected def exported?(resource : WIT::TypeDef) : Bool
       @plan.original(resource, @unit)[1].exported?

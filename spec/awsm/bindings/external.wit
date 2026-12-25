@@ -1,0 +1,30 @@
+package a:b;
+
+/// Uses a resource of WASI, which awsm-wasi implements.
+interface log {
+  use wasi:io/streams@0.2.0.{output-stream};
+  attach: func(to: borrow<output-stream>);
+}
+
+world logger {
+  use wasi:io/streams@0.2.0.{output-stream};
+  import log;
+  export report: func(to: output-stream);
+  export attach: func(to: borrow<output-stream>);
+}
+
+package wasi:io@0.2.0 {
+  interface error {
+    resource error;
+  }
+  interface streams {
+    use error.{error};
+    variant stream-error {
+      last-operation-failed(error),
+      closed,
+    }
+    resource output-stream {
+      blocking-write-and-flush: func(contents: list<u8>) -> result<_, stream-error>;
+    }
+  }
+}

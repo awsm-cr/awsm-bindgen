@@ -7,7 +7,8 @@ module Awsm::Bindings
     # `encoded` is the Base64 form of the world as WIT is encoded in components.
     # `resources` are the host's implementations of imported resources, by
     # interface and name; the interface is nil for those of the world itself.
-    def initialize(encoded : String, resources : Hash({String?, String}, Component::HostResourceType))
+    # `external` has imported resources that others put into the linker.
+    def initialize(encoded : String, resources : Hash({String?, String}, Component::HostResourceType), @external = [] of {String, String})
       package = Component.load(Base64.decode(encoded)).type
       world = package.exports.first_value.as(Types::TypeEntity).type.as(Types::ComponentType)
       @type = world.exports.first_value.as(Types::ComponentType)
@@ -19,6 +20,21 @@ module Awsm::Bindings
     # The type of an imported function, in terms of the host's resources.
     def import(interface : String?, name : String) : Types::FuncType
       find(interface, name).as(Types::FuncType).substitute(@substitution)
+    end
+
+    # The same with the external resources that are in the linker.
+    def import(interface : String?, name : String, linker : Component::Linker) : Types::FuncType
+      resources = @external.to_h { |(owner, resource)| {imported_resource(owner, resource), external(linker, owner, resource)} }
+      import(interface, name).substitute(Types::Substitution.new { |resource| resources[resource]? || resource })
+    end
+
+    # The type that the linker has for an external resource.
+    def external(linker : Component::Linker, interface : String, name : String) : Types::ResourceType
+      item = case found = linker.find(interface)
+             when Component::Linker::Interface then found.items[name]?
+             when Component::Instance          then found.exports[name]?
+             end
+      item.as?(Types::ResourceType) || raise Component::LinkError.new("`#{interface}` with the resource `#{name}` has to be in the linker before what uses it")
     end
 
     # Instantiates a component and checks that it exports what the world does.

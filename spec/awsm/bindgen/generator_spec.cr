@@ -71,6 +71,26 @@ describe Awsm::Bindgen do
     code.should contain "getter other : Exports::A::B::Other"
   end
 
+  it "leaves external interfaces to others" do
+    world = Awsm::Component::WIT.parse(<<-WIT).world
+      package a:b;
+      world w { import x:y/z@1.0.0; import x:yy/z; }
+      package x:y@1.0.0 { interface z { resource r; f: func(); } }
+      package x:yy { interface z { resource s; } }
+      WIT
+    ["x:y", "x:y/z", "x:y/z@1.0.0"].each do |name|
+      code = Awsm::Bindgen.generate(world, external: [name])
+      code.should contain "alias R = Awsm::Component::Resource"
+      code.should contain "module S\n"
+      code.should_not contain "module Host"
+    end
+    Awsm::Bindgen.generate(world, external: ["x"]).should_not contain "module S\n"
+    ["x:", "x:y/", "other", "x:y/z@1"].each do |name|
+      expect_raises(ArgumentError, "imports nothing of #{name.inspect}") { Awsm::Bindgen.generate(world, external: [name]) }
+    end
+    expect_raises(ArgumentError, "only bindings for hosts") { Awsm::Bindgen.generate(world, guest: true, external: ["x"]) }
+  end
+
   it "passes documentation on" do
     code = generate(<<-WIT)
       package a:b@1.1.0;

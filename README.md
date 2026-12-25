@@ -94,7 +94,15 @@ One module, named after the world or by `--module`:
 | `App::Exports::…` | exported interfaces, with a class for each resource |
 | `App.instantiate` | checks that a component fits the world, and returns an `App::Instance` with a method for each exported function and interface |
 
-`link` takes the host, or a block that chooses one for each call. The bindings use an ordinary `Linker`, so interfaces can also come from elsewhere, such as WASI from [`awsm-wasi`](https://github.com/awsm-cr/awsm-wasi). Resources of such interfaces have other types than those in the bindings, though: functions of the world that use them cannot be called through the bindings.
+`link` takes the host, or a block that chooses one for each call. The bindings use an ordinary `Linker`, so interfaces can also come from elsewhere, such as WASI from [`awsm-wasi`](https://github.com/awsm-cr/awsm-wasi).
+
+If the world itself mentions such interfaces, name them, their package or namespace when generating the bindings, as in `--external=wasi`. Nothing has to be implemented for them then, and their resources are `Awsm::Component::Resource`s, which can be passed between what implements them and the component. Define them in the linker first:
+
+```crystal
+Awsm::WASI::Preview2.link(linker)
+App.link(linker)
+app.write_report(Awsm::WASI::Preview2.output_stream(host, STDOUT)) # export write-report: func(to: output-stream);
+```
 
 | WIT | Crystal |
 | --- | --- |
@@ -144,11 +152,11 @@ end
 App.implement(Lines.new)
 ```
 
-To compile it, Crystal needs `wasm-ld` from LLVM (package `lld`), a C library and compiler builtins for WebAssembly, and an adapter for the version of WASI that Crystal uses:
+To compile it, Crystal needs a linker, a C library and compiler builtins for WebAssembly, which are in the [WASI SDK](https://github.com/WebAssembly/wasi-sdk/releases), and an adapter for the version of WASI that Crystal uses:
 
 ```bash
-curl -L https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-35/wasi-sysroot-35.0%2Bm.tar.gz | tar xz
-curl -L https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-35/libclang_rt-35.0%2Bm.tar.gz | tar xz
+sdk=wasi-sdk-35.0-x86_64-linux # or arm64-linux, arm64-macos, x86_64-macos
+curl -L https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-35/$sdk.tar.gz | tar xz
 curl -LO https://github.com/bytecodealliance/wasmtime/releases/download/v52.0.1/wasi_snapshot_preview1.reactor.wasm
 ```
 
@@ -156,8 +164,8 @@ curl -LO https://github.com/bytecodealliance/wasmtime/releases/download/v52.0.1/
 
 ```bash
 awsm-bindgen --guest wit -o src/bindings.cr
-crystal build src/lines.cr -o app.core.wasm --target wasm32-unknown-wasi -Dwithout_mt --release \
-  --link-flags "-L$PWD/wasi-sysroot-35.0+m/lib/wasm32-wasip1 $PWD/libclang_rt-35.0+m/wasm32-unknown-wasip1/libclang_rt.builtins.a -z stack-size=1048576 --stack-first"
+PATH="$PWD/$sdk/bin:$PATH" crystal build src/lines.cr -o app.core.wasm --release --target wasm32-unknown-wasi -Dwithout_mt \
+  --link-flags "-L$PWD/$sdk/share/wasi-sysroot/lib/wasm32-wasip1 $PWD/$sdk/lib/clang/23/lib/wasm32-unknown-wasip1/libclang_rt.builtins.a -z stack-size=1048576 --stack-first"
 awsm component-new app.core.wasm --adapt=wasi_snapshot_preview1.reactor.wasm -o app.wasm
 ```
 
@@ -183,7 +191,7 @@ Crystal's support for WebAssembly is incomplete, so for now:
 
 - **Memory is never freed**, apart from that for passing values, as there is no garbage collector. Use an instance for a limited number of calls.
 - **Exceptions end the instance.** `raise` prints the message and traps, and `rescue` and `ensure` do nothing. Return an `Err` instead.
-- There are no fibers, hence no `spawn`, `sleep` or `Channel`. While a function waits, other calls of the component wait as well. Streams and futures that a component provides continue whenever it waits for something, and after `async` functions have returned.
+- There are no fibers. Blocks given to `spawn` never run, and `sleep` traps. While a function waits, other calls of the component wait as well. Streams and futures that a component provides continue whenever it waits for something, and after `async` functions have returned.
 - Functions that are not `async` in WIT cannot wait. If one calls an `async` import that does not return at once, the instance traps. Streams and futures that it returns only continue during the next call of an `async` function.
 - A component cannot lend out its own resources, which would need a `borrow` in what it returns or passes to an import. This raises.
 - `Regex` needs a build of PCRE2 for WebAssembly.
@@ -198,6 +206,8 @@ awsm-bindgen [options] PATH
 -m, --module=NAME      The Crystal module, instead of one named after the world
 -o, --output=FILE      Write to the file instead of standard output
 -d, --dependency=PATH  Another WIT package that PATH refers to
+    --external=NAMES   What something else provides to the linker of the host:
+                       interfaces, packages or namespaces, such as wasi
     --features=NAMES   Include definitions that are @unstable
 ```
 

@@ -28,7 +28,9 @@ module Awsm::Bindgen
     # Functions that the world itself exports.
     getter functions : Array(WIT::Function)
 
-    def initialize(@world : WIT::World, module_name : String, @reserved : Reserved)
+    # `external` names imported interfaces that something else provides, or their
+    # packages or namespaces.
+    def initialize(@world : WIT::World, module_name : String, @reserved : Reserved, @external = [] of String)
       @root = Scope.new(module_name, nil, @reserved.root + ["Exports"])
       @packages = {} of {Scope, String} => Scope
       @versions = {} of {String, String} => Set(String?)
@@ -43,6 +45,10 @@ module Awsm::Bindgen
       @functions = functions(@world.exports)
       add(imports, places[0], @imports)
       add(exports, places[1], @exports, exported: true)
+      @external.each do |name|
+        next if @imports.any? { |unit| within?(unit.key.not_nil!, name) }
+        raise ArgumentError.new("the world `#{@world.name}` imports nothing of #{name.inspect}")
+      end
     end
 
     # The unit that a type belongs to when it is used in the given one.
@@ -97,10 +103,15 @@ module Awsm::Bindgen
       {@packages[{scope, "#{name}@#{version}"}] ||= scope.nested(name, version: version), interface.name.not_nil!}
     end
 
+    # Whether an interface is the one of that name, or in the package or namespace.
+    private def within?(interface : String, name : String) : Bool
+      interface.starts_with?(name) && {nil, ':', '/', '@'}.includes?(interface[name.size]?)
+    end
+
     private def add(interfaces, places, units : Array(Unit), exported : Bool = false) : Nil
       interfaces.zip(places) do |(key, interface), (parent, name)|
         scope = parent.nested(name, exported ? @reserved.exports : @reserved.imports)
-        units << Unit.new(key, interface, scope, interface.types, interface.functions.values, exported)
+        units << Unit.new(key, interface, scope, interface.types, interface.functions.values, exported, !exported && @external.any? { |name| within?(key, name) })
       end
     end
   end

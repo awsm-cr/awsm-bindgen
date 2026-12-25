@@ -13,7 +13,7 @@ module Awsm::Bindgen
     protected def write_root(output : Output) : Nil
       imports = @plan.imports.map { |unit| {unit, Imports.new(@plan, unit, output)} }
       write_world(output)
-      write_main(output, imports.select(&.[1].types_only?).map(&.[0]))
+      write_main(output, imports.select { |unit, imports| imports.types_only? && !unit.external? }.map(&.[0]))
       write_units(output, @plan.root, imports) { |unit, imports| write_import(output, unit, imports) }
       exports = Exports.new(@plan, output)
       unless @plan.exports.empty?
@@ -27,17 +27,20 @@ module Awsm::Bindgen
     private def write_world(output : Output) : Nil
       types = HostTypes.new(@plan, @plan.main, @plan.root)
       output.line("# :nodoc:")
-      resources = [@plan.main].concat(@plan.imports).flat_map { |unit| unit.resources.map { |resource| {unit, resource} } }
+      external, own = [@plan.main].concat(@plan.imports)
+        .flat_map { |unit| unit.resources.map { |resource| {unit, resource} } }
+        .partition(&.[0].external?)
       type = "of {#{types.external("String")}?, #{types.external("String")}} => #{types.runtime("HostResourceType")}"
-      output.line("WORLD = #{types.bindings("World")}.new(<<-BASE64, {#{"} #{type})" if resources.empty?}")
+      close = "} #{type}#{", [#{external.join(", ") { |unit, resource| {unit.key, resource.name}.inspect }}]" unless external.empty?})"
+      output.line("WORLD = #{types.bindings("World")}.new(<<-BASE64, {#{close if own.empty?}")
       encoded = Base64.strict_encode(Component::WIT::Encoder.encode(@plan.world))
       encoded.scan(/.{1,100}/) { |line| output.line("  #{line[0]}") }
       output.line("  BASE64")
-      return output.gap if resources.empty?
-      output.table(resources.map do |unit, resource|
+      return output.gap if own.empty?
+      output.table(own.map do |unit, resource|
         {"  {#{unit.key.inspect}, #{resource.name.inspect}}", "=> #{@plan.root.reference(unit.scope(resource))}::TYPE,"}
       end)
-      output.line("} #{type})")
+      output.line(close)
       output.gap
     end
 
@@ -65,7 +68,7 @@ module Awsm::Bindgen
       output.definition("module #{unit.scope.name}") do
         HostDefinitions.new(@plan, unit, output).write
         imports.write
-        imports.write_link { } unless imports.types_only?
+        imports.write_link { } unless imports.types_only? || unit.external?
       end
     end
   end

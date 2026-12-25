@@ -8,11 +8,17 @@ module Awsm::Bindgen
   # another name or a path such as `App::Plugin`. The README describes what is in
   # it.
   #
-  # Raises `ArgumentError` for an invalid module name, and
-  # `Awsm::Component::WIT::ResolutionError` for a world in nested namespaces, which
-  # components have no names for.
-  def self.generate(world : Component::WIT::World, module_name : String? = nil, *, guest : Bool = false) : String
-    generator = guest ? GuestGenerator.new(world, module_name) : HostGenerator.new(world, module_name)
+  # A host need not implement all imports by the bindings. `external` has the names
+  # of interfaces that are defined in the linker by other means, or of their
+  # packages or namespaces, such as `"wasi"`. Their resources are
+  # `Awsm::Component::Resource`s.
+  #
+  # Raises `ArgumentError` for an invalid module name or if the world imports
+  # nothing of an external name, and `Awsm::Component::WIT::ResolutionError` for a
+  # world in nested namespaces, which components have no names for.
+  def self.generate(world : Component::WIT::World, module_name : String? = nil, *, guest : Bool = false, external : Array(String) = [] of String) : String
+    raise ArgumentError.new("only bindings for hosts can have external interfaces") if guest && !external.empty?
+    generator = guest ? GuestGenerator.new(world, module_name) : HostGenerator.new(world, module_name, external)
     String.build { |io| generator.write(io) }
   end
 
@@ -23,11 +29,11 @@ module Awsm::Bindgen
 
     @plan : Plan
 
-    def initialize(world : WIT::World, module_name : String?)
+    def initialize(world : WIT::World, module_name : String?, external = [] of String)
       if module_name && !module_name.matches?(/\A[A-Z][A-Za-z0-9_]*(::[A-Z][A-Za-z0-9_]*)*\z/)
         raise ArgumentError.new("invalid module name #{module_name.inspect}")
       end
-      @plan = Plan.new(world, module_name || default_name(world), reserved)
+      @plan = Plan.new(world, module_name || default_name(world), reserved, external)
     end
 
     private def default_name(world : WIT::World) : String

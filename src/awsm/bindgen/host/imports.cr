@@ -27,8 +27,17 @@ module Awsm::Bindgen
     end
 
     def write : Nil
+      return write_handles if @unit.external?
       @methods.each { |resource, methods| write_resource(resource, methods) }
       write_host if host?
+    end
+
+    private def write_handles : Nil
+      @methods.each_key do |resource|
+        @output.docs(resource.metadata)
+        @output.line("alias #{@unit.scope(resource).name} = #{@types.runtime("Resource")}")
+        @output.gap
+      end
     end
 
     private def caller_param(types : HostTypes) : String
@@ -100,7 +109,13 @@ module Awsm::Bindgen
     private def write_items(target : String) : Nil
       @unit.types.each_value do |resource|
         next unless resource.resource?
-        @output.line("#{target}.resource(#{resource.name.inspect}, #{@types.name(resource)}::TYPE)")
+        original, unit = @plan.original(resource, @unit)
+        if unit.external?
+          type = "#{world}.external(linker, #{unit.key.inspect}, #{original.name.inspect})"
+          @output.line("#{target}.item(#{resource.name.inspect}, #{type})")
+        else
+          @output.line("#{target}.resource(#{resource.name.inspect}, #{@types.name(resource)}::TYPE)")
+        end
       end
       @host.each { |signature| write_function(target, signature, "host.call(caller)", 0) }
       @methods.each do |resource, methods|
@@ -108,12 +123,15 @@ module Awsm::Bindgen
       end
     end
 
+    private def world : String
+      @unit.scope.reference(@plan.root, "WORLD")
+    end
+
     private def write_function(target : String, signature : Signature, receiver : String, offset : Int32) : Nil
       function = signature.function
       define = function.async? ? "concurrent_func" : "func"
-      world = @unit.scope.reference(@plan.root, "WORLD")
       name = function.name.inspect
-      @output.block("#{target}.#{define}(#{name}, #{world}.import(#{@unit.key.inspect}, #{name})) do |caller, args|") do
+      @output.block("#{target}.#{define}(#{name}, #{world}.import(#{@unit.key.inspect}, #{name}#{", linker" if @plan.imports.any?(&.external?)})) do |caller, args|") do
         @output.line("_context = #{@types.bindings("Context")}.new(caller.store)")
         args = signature.params.map_with_index { |(_, type), i| @types.lift(type, "args[#{i + offset}]") }
         call = "#{receiver}.#{signature.name}(#{args.unshift("caller").join(", ")})"

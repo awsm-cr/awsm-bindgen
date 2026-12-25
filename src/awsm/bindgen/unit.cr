@@ -13,13 +13,17 @@ module Awsm::Bindgen
     getter item : WIT::Interface | WIT::World
     getter scope : Scope
     getter? exported : Bool
+
+    # Whether something else than the bindings provides the interface.
+    getter? external : Bool
+
     getter types : Hash(String, WIT::TypeDef)
     getter functions : Array(WIT::Function)
 
     @scopes = {} of WIT::TypeDef => Scope
 
     def initialize(@key : String?, @item : WIT::Interface | WIT::World, @scope : Scope,
-                   @types : Hash(String, WIT::TypeDef), @functions : Array(WIT::Function), @exported : Bool = false)
+                   @types : Hash(String, WIT::TypeDef), @functions : Array(WIT::Function), @exported : Bool = false, @external : Bool = false)
       @types.each_value { |type| @scopes[type] = @scope.nested(type.name, reserved(type)) }
     end
 
