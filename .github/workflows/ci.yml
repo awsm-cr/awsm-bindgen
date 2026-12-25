@@ -61,7 +61,7 @@ jobs:
           version: 1.264.0
       - run: rustup toolchain install 1.97.1 --profile minimal --target wasm32-unknown-unknown
       - run: shards install
-      - run: RUSTUP_TOOLCHAIN=1.97.1 spec/guests/build.sh
+      - run: RUSTUP_TOOLCHAIN=1.97.1 crystal run spec/guests/build.cr
       - run: crystal spec spec/awsm/bindings
 
   conformance:
@@ -77,8 +77,7 @@ jobs:
         with:
           version: 1.264.0
       - run: shards install
-      - run: crystal build conformance/generate.cr -o generate
-      - run: python3 conformance/run.py ./generate
+      - run: crystal run conformance/run.cr
 
   fuzz:
     name: Fuzzing (${{ matrix.side }})
@@ -97,9 +96,8 @@ jobs:
         with:
           version: 1.264.0
       - run: shards install
-      - run: crystal build conformance/generate.cr -o generate
       # The packages are different in every run, and the same if it is repeated.
-      - run: python3 conformance/fuzz.py ./generate --seed $((GITHUB_RUN_NUMBER * 1000)) --count 60 --jobs 2 ${{ matrix.side == 'guest' && '--guest' || '' }}
+      - run: crystal run conformance/fuzz.cr -- --seed $((GITHUB_RUN_NUMBER * 1000)) --count 60 --jobs 2 ${{ matrix.side == 'guest' && '--guest' || '' }}
 
   interruption:
     name: Fuzzing of interruptible programs
@@ -136,13 +134,29 @@ jobs:
         with:
           version: 1.264.0
       - run: shards install
-      - run: python3 conformance/guests.py
-      - run: python3 conformance/readme.py
+      - run: crystal run conformance/guests.cr
+      - run: crystal run conformance/readme.cr
       # The shared job only sees the bindings for hosts.
       - name: Everything public for guests is documented
         run: |
           crystal docs --format=json --project-name=x --project-version=0 src/guest/guest.cr > docs.json
-          python3 lib/awsm/.github/scripts/undocumented.py < docs.json
+          crystal run lib/awsm/.github/scripts/undocumented.cr < docs.json
+
+  network:
+    name: Sockets in Crystal components (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: crystal-lang/install-crystal@v1
+        with:
+          crystal: latest
+      - run: shards install
+      - run: crystal run conformance/network.cr -- --jobs 2
 
   stdlib:
     name: Crystal's own specs in WebAssembly (${{ matrix.mode }}, ${{ matrix.groups }})
@@ -152,7 +166,7 @@ jobs:
       fail-fast: false
       matrix:
         mode: [debug, release, stress]
-        groups: [--group fibers --group memory, --group strings --group io]
+        groups: [--group fibers --group memory, --group strings --group io, --group sockets --group http]
         include:
           - mode: debug
             groups: --group data --group values --group logs
@@ -163,7 +177,7 @@ jobs:
         with:
           crystal: 1.22.3
       - run: shards install
-      - run: python3 conformance/stdlib.py --jobs 2 --mode ${{ matrix.mode }} ${{ matrix.groups }}
+      - run: crystal run conformance/stdlib.cr -- --jobs 2 --mode ${{ matrix.mode }} ${{ matrix.groups }}
 
   guest-worlds:
     name: Components for the packages of wit-bindgen and WASI (${{ matrix.part }})
@@ -182,6 +196,4 @@ jobs:
         with:
           version: 1.264.0
       - run: shards install
-      - run: crystal build src/main.cr -o awsm-bindgen
-      - run: crystal build conformance/generate.cr -o generate
-      - run: python3 conformance/guest_worlds.py ./generate ./awsm-bindgen --part ${{ matrix.part }}
+      - run: crystal run conformance/guest_worlds.cr -- --part ${{ matrix.part }}
