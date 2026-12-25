@@ -101,6 +101,7 @@ class Checks
     slot = PassedOn.merge(first, open("second"), target)
     expect("given away", target.live?, false)
     expect("lent", first.live?, true)
+    expect("handle", first.handle > 0, true)
     expect("label", slot.label, "target")
     expect("merged", slot.file.name, "first+second")
     file = PassedOn.take(slot) || raise "the file is gone"
@@ -157,6 +158,7 @@ class Checks
   private def futures : Nil
     later = PassedOn.later(Future(Shape).new { Shape.circle(3.0) })
     expect("future", later.read, Ok.new(Shape.circle(3.0)))
+    PassedOn.later(Future(Shape).new { Shape.none }).close
     called = false
     PassedOn.signal(Future(Nil).new { called = true }).read
     expect("signal", called, true)

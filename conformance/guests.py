@@ -8,8 +8,7 @@
   wasmtime, with each combination of guests in Crystal and in Rust, and in awsm.
 
 Every component has to be valid for `wasm-tools`. This is done with and without
-optimizations. Any failure fails the run. Needs crystal, wasm-ld, and
-`wasm-tools` on PATH (or WASM_TOOLS); everything else is fetched.
+optimizations. Any failure fails the run. Needs crystal and `wasm-tools` on PATH (or WASM_TOOLS); everything else is fetched.
 """
 import argparse
 import concurrent.futures as futures
@@ -31,7 +30,7 @@ WORLDS = {"caller": KINDS, "implementer": KINDS, "driver": os.path.join(HERE, "g
 # Proposals that wasmtime does not enable by itself.
 FEATURES = ["async", "map", "error-context", "fixed-length-lists", "accessors"]
 # What `driver` returns: the number of its checks and no failures.
-CHECKS = 38
+CHECKS = 39
 # Programs that this needs.
 SOURCES = {"bindgen": "../src/cli.cr", "compose": "compose.cr", "guests_spec": "guests_spec.cr"}
 MODES = {"debug": [], "release": ["--release"]}

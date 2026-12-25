@@ -4,7 +4,7 @@ commands there, and runs them.
 
 A block of code after a line that ends with the name of a file and a colon goes
 into that file. What the README downloads is checked against toolchain.py. Needs
-crystal and wasm-ld; everything else is fetched.
+crystal; everything else is fetched.
 """
 import argparse
 import os
@@ -43,14 +43,14 @@ def main():
     section = text[text.index("## Components in Crystal"):text.index("### What is generated for components")]
     downloads, build = re.findall(r"```bash\n(.*?)```", section, re.S)
     urls = re.findall(r"https://\S+", downloads)
-    if sorted(urls) != sorted(url for url, _ in toolchain.FILES.values()):
+    if urls != [toolchain.SDK + "$sdk.tar.gz", toolchain.ADAPTER[0]]:
         sys.exit(f"the README downloads {urls}")
-    for name, file in toolchain.FILES.items():
-        path = toolchain.fetch(work, name, *file)
+    for path in (toolchain.sdk(work), toolchain.adapter(work)):
         os.symlink(path, os.path.join(project, os.path.basename(path)))
 
     environment = corpus.environment(work)
     environment["PATH"] = os.path.join(project, "bin") + os.pathsep + environment["PATH"]
+    environment["sdk"] = toolchain.system()[0][0]
     environment["CRYSTAL_CACHE_DIR"] = os.path.join(work, "cache-readme")
     os.symlink(os.path.abspath(options.awsm), os.path.join(project, "bin", "awsm"))
 

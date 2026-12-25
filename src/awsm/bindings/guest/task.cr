@@ -41,6 +41,11 @@ module Awsm::Bindings
 
     @set = 0
     @started = [] of Producer
+
+    # Those that wait until values were taken, by their writing ends. Only these
+    # are in the set: one that is about to provide values may wait for something
+    # itself, and must not be told about the other side meanwhile. It learns that
+    # when it writes.
     @producers = {} of Int32 => Producer
 
     # Events that nothing waits for so far.
@@ -124,8 +129,9 @@ module Awsm::Bindings
     end
 
     protected def handle(event : Int32, waitable : Int32, result : Int32) : Nil
-      if producer = @producers[waitable]?
-        run(producer) { producer.taken(result) }
+      if producer = @producers.delete(waitable)
+        Intrinsics.waitable_join(waitable, 0)
+        await(producer) if producer.taken(result)
       elsif event != SUBTASK || result == RETURNED
         @events[waitable] = result
       end
@@ -138,15 +144,13 @@ module Awsm::Bindings
 
     protected def start_producers : Nil
       while producer = @started.shift?
-        Intrinsics.waitable_join(producer.handle, set)
-        @producers[producer.handle] = producer
-        run(producer) { producer.produce }
+        await(producer) if producer.produce
       end
     end
 
-    private def run(producer : Producer, & : -> Bool) : Nil
-      handle = producer.handle
-      @producers.delete(handle) unless yield
+    private def await(producer : Producer) : Nil
+      Intrinsics.waitable_join(producer.handle, set)
+      @producers[producer.handle] = producer
     end
   end
 end

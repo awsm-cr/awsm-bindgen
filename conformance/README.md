@@ -19,7 +19,7 @@ What happens in calls to hosts is covered by the specs. They pass every kind of 
 
 ## Components in Crystal
 
-These need `wasm-ld`, `wasm-tools`, and the `awsm` command. The rest of the toolchain is fetched by `toolchain.py`, which checks hashes.
+These need `wasm-tools` and the `awsm` command. The rest of the toolchain is fetched by `toolchain.py`, which checks hashes.
 
 ```bash
 crystal build lib/awsm-cli/src/cli_main.cr -o awsm

@@ -96,7 +96,6 @@ jobs:
       - uses: bytecodealliance/actions/wasm-tools/setup@v1
         with:
           version: 1.264.0
-      - run: sudo apt-get update && sudo apt-get install -y lld
       - run: shards install
       - run: crystal build lib/awsm-cli/src/cli_main.cr -o awsm
       - run: python3 conformance/guests.py ./awsm
@@ -118,7 +117,6 @@ jobs:
       - uses: bytecodealliance/actions/wasm-tools/setup@v1
         with:
           version: 1.264.0
-      - run: sudo apt-get update && sudo apt-get install -y lld
       - run: shards install
       - run: crystal build lib/awsm-cli/src/cli_main.cr -o awsm
       - run: crystal build conformance/generate.cr -o generate

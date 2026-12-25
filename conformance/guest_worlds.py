@@ -10,7 +10,7 @@ The packages are the same as for hosts, see run.py. For each world:
   Its exports are those of the world, and its imports those of the world and of
   WASI, which the standard library of Crystal uses.
 
-Any failure fails the run. Needs git, crystal, wasm-ld, and `wasm-tools` on PATH
+Any failure fails the run. Needs git, crystal, and `wasm-tools` on PATH
 (or WASM_TOOLS). All inputs are pinned.
 """
 import argparse
