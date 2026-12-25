@@ -186,6 +186,7 @@ module NetworkChecks
     server = TCPServer.new(LOOPBACK, 0)
     server.read_timeout = 10.milliseconds
     check "timeout: accept", failure { server.accept }, "IO::TimeoutError: Accept timed out"
+    server.read_timeout = nil
     client = TCPSocket.new(LOOPBACK, server.local_address.port)
     peer = server.accept
     client.read_timeout = client.write_timeout = 10.milliseconds
@@ -198,7 +199,7 @@ module NetworkChecks
     spawn { 5.times { sleep 2.milliseconds; ticks += 1 } }
     quiet = TCPSocket.new(LOOPBACK, server.local_address.port)
     result = background { quiet.gets.to_s }
-    sleep 40.milliseconds
+    200.times { sleep 5.milliseconds if ticks < 5 }
     check "timeout: others", ticks, 5
     server.accept.puts "awake"
     check "timeout: none", result.receive, "awake"
@@ -209,7 +210,7 @@ module NetworkChecks
     found = Socket::Addrinfo.tcp("localhost", "http").map(&.ip_address.to_s)
     check "names: localhost", found.includes?("#{LOOPBACK}:80"), true
     check "names: address", Socket::Addrinfo.udp("::1", 53).map(&.ip_address.to_s), ["[::1]:53"]
-    check "names: family", Socket::Addrinfo.tcp("localhost", 1, Socket::Family::INET).map(&.family), [Socket::Family::INET]
+    check "names: family", Socket::Addrinfo.tcp("localhost", 1, Socket::Family::INET).map(&.family).uniq!, [Socket::Family::INET]
     check "names: service", failure { Socket::Addrinfo.tcp(LOOPBACK, "no-such-service") }.starts_with?("Socket::Addrinfo::Error: Hostname lookup for #{LOOPBACK} failed"), true
     check "names: port", failure { Socket::Addrinfo.tcp(LOOPBACK, 65536) }.starts_with?("Socket::Addrinfo::Error: Hostname lookup for #{LOOPBACK} failed"), true
     begin

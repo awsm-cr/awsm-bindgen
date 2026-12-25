@@ -285,12 +285,7 @@ module Awsm::Bindings::Runtime
     # Returns null if there is no more.
     private def self.take(units : UInt32) : Block*
       block = find(units)
-      # There may be parts of new memory that are not used.
-      attempts = 4
-      while block.null? && attempts > 0 && grow(units)
-        block = find(units)
-        attempts &-= 1
-      end
+      block = find(units) if block.null? && grow(units)
       block
     end
 
@@ -349,7 +344,7 @@ module Awsm::Bindings::Runtime
       Machine.due = 1
     end
 
-    # Gets more memory.
+    # Gets more memory, with a free block of at least *units*.
     private def self.grow(units : UInt32) : Bool
       pages = (units &+ 3) >> 2
       growth = (@@size >> (PAGE_BITS + 2)).to_u32!.clamp(MIN_GROWTH, MAX_GROWTH)
@@ -363,23 +358,55 @@ module Awsm::Bindings::Runtime
       # The very last address is the end of nothing.
       return false if old.to_u32! &+ growth > 0xffff_u32
       start = old.to_u32! << PAGE_BITS
+      # Global variables may have numbers that look like addresses in new memory. What
+      # they seem to refer to would never be collected, so it is left out, if there is a
+      # large enough part without. Get some more to find one, but not without end.
       last = start &+ (growth << PAGE_BITS)
-      while start < last
-        # Nothing refers to new memory. If it looks like that, it always will: the C
-        # library knows where memory ended before, for example.
-        used = Collector.mentioned(start, last) & ~(UNIT &- 1)
-        if used > start
-          block = add(start, (used &- start) >> UNIT_BITS, true)
-          block.value.next = @@free
-          @@free = block
-        end
-        start = used &+ UNIT
+      needed = units << UNIT_BITS
+      most = pages &* 3
+      while (missing = missing(start, last, needed)) > 0 && growth < most
+        more = (missing &+ 0xffff) >> PAGE_BITS
+        break if last >> PAGE_BITS &+ more > 0xffff_u32 || LibIntrinsics.wasm_memory_grow(0, more) == -1
+        growth &+= more
+        last = start &+ (growth << PAGE_BITS)
+      end
+      if missing > 0
+        offer(start, last)
+      else
+        each_part(start, last) { |from, to| offer(from, to) }
       end
       @@size &+= growth.to_u64! << PAGE_BITS
       first = old.to_u32! << (PAGE_BITS - UNIT_BITS)
       @@first = first if first < @@first
       @@last = first &+ (growth << 2) if first &+ (growth << 2) > @@last
       true
+    end
+
+    # Yields the parts of new memory that no global variable seems to refer to. If it looks
+    # like that, it always will: the C library knows where memory ended before, for example.
+    private def self.each_part(start : UInt32, last : UInt32, & : UInt32, UInt32 ->) : Nil
+      while start < last
+        used = Collector.mentioned(start, last) & ~(UNIT &- 1)
+        yield start, used if used > start
+        start = used &+ UNIT
+      end
+    end
+
+    # How many bytes the last of these parts is short of *needed*, or 0 if any is as large.
+    private def self.missing(start : UInt32, last : UInt32, needed : UInt32) : UInt32
+      size = 0_u32
+      each_part(start, last) do |from, to|
+        return 0_u32 if to &- from >= needed
+        size = to == last ? to &- from : 0_u32
+      end
+      needed &- size
+    end
+
+    # Adds a free block.
+    private def self.offer(from : UInt32, to : UInt32) : Nil
+      block = add(from, (to &- from) >> UNIT_BITS, true)
+      block.value.next = @@free
+      @@free = block
     end
 
     # The block that an address is in, or null.

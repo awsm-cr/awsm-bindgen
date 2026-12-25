@@ -12,9 +12,9 @@
 #   composed component runs in both, too.
 # - `memory` reads objects that only unusual addresses refer to while garbage is collected,
 #   and needs more memory than there is unless that happens. `garbage` checks that nothing
-#   stays because something looks like a reference to it. `system` checks pipes, signals,
-#   what happens instead of starting processes, and procs that stand in for others. All run
-#   in wasmtime.
+#   stays because something looks like a reference to it, and `large` that large objects
+#   find a place nevertheless. `system` checks pipes, signals, what happens instead of
+#   starting processes, and procs that stand in for others. All run in wasmtime.
 # - None of these uses sockets, so none may import `wasi:sockets`. network.cr tests those.
 #
 # Every component has to be valid for `wasm-tools`. This is done with and without
@@ -30,7 +30,8 @@ OWN   = File.join(__DIR__, "guests", "wit")
 WORLDS = {"caller" => KINDS, "implementer" => KINDS, "driver" => OWN, "environment" => OWN, "boss" => OWN, "worker" => OWN}
 
 # Programs without a world of their own, and what they print.
-PROGRAMS = {"system" => "failures: 0\n", "memory" => "wrong: 0\nkept: 30688890, 909090\n", "garbage" => "failures: 0\n"}
+PROGRAMS = {"system" => "failures: 0\n", "memory" => "wrong: 0\nkept: 30688890, 909090\n", "garbage" => "failures: 0\n",
+            "large" => "kept: 90, true\n"}
 
 # How many bytes these get.
 MEMORY = 80_000_000
