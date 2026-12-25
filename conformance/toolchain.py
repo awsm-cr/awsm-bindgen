@@ -9,6 +9,7 @@ import platform
 import shutil
 import subprocess
 import tarfile
+import time
 import urllib.request
 
 SDK = "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-35/"
@@ -31,6 +32,20 @@ SYSTEMS = {
 }
 
 
+def download(url, path, attempts=4):
+    """Downloads a file. Networks fail at times, so this tries again."""
+    for attempt in range(1, attempts + 1):
+        try:
+            with urllib.request.urlopen(url, timeout=120) as response, open(path, "wb") as file:
+                shutil.copyfileobj(response, file)
+            return
+        except OSError as error:
+            if attempt == attempts:
+                raise
+            print(f"{url}: {error}, trying again", flush=True)
+            time.sleep(5 * attempt)
+
+
 def fetch(work, name, url, digest):
     """Returns the path of a file, or of the only directory in an archive."""
     target = os.path.join(work, "toolchain", f"{name}-{digest[:10]}")
@@ -39,8 +54,7 @@ def fetch(work, name, url, digest):
         shutil.rmtree(partial, ignore_errors=True)
         os.makedirs(partial)
         path = os.path.join(partial, os.path.basename(url))
-        with urllib.request.urlopen(url, timeout=120) as response, open(path, "wb") as file:
-            shutil.copyfileobj(response, file)
+        download(url, path)
         with open(path, "rb") as file:
             actual = hashlib.file_digest(file, "sha256").hexdigest()
         if actual != digest:
