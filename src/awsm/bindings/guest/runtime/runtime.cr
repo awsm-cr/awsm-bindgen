@@ -166,18 +166,36 @@ module Awsm::Bindings
       end
     end
 
+    # Whether fibers run that have to be interrupted when it is the host's turn.
+    @@hosted = false
+
+    # Whether it is the host's turn.
+    def self.impatient? : Bool
+      @@hosted && Events.turns <= 0
+    end
+
     # Runs all fibers until they wait for something, for a call from the host
-    # that the main fiber has nothing to do with.
-    def self.run_all : Nil
+    # that the main fiber has nothing to do with. Returns false if they would go on, but
+    # it is the host's turn.
+    def self.run_all : Bool
       __awsm_boundary
       @@inside = true
+      Events.turns = Events::PATIENCE
       main = Thread.current.main_fiber
       main.awsm_context.value.frames = MAIN_STACK_START
       main.awsm_context.value.stack_top = main_stack_end
       loop do
         if @@switched
           @@switched = false
+          if Events.turns <= 0
+            fiber = Fiber.current
+            fiber.awsm_context.value.resumable = 1
+            fiber.enqueue
+            break
+          end
+          @@hosted = true
           run(Fiber.current)
+          @@hosted = false
         elsif fiber = Thread.current.scheduler.awsm_next
           select_fiber(fiber)
         elsif !Events.fire
@@ -186,6 +204,7 @@ module Awsm::Bindings
       end
       Thread.current.current_fiber = main
       @@inside = false
+      Events.turns > 0
     end
 
     # Makes a fiber the next one to run.

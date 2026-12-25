@@ -126,6 +126,27 @@ jobs:
           crystal docs --format=json --project-name=x --project-version=0 src/guest/guest.cr > docs.json
           python3 lib/awsm/.github/scripts/undocumented.py < docs.json
 
+  stdlib:
+    name: Crystal's own specs in WebAssembly (${{ matrix.mode }}, ${{ matrix.groups }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [debug, release, stress]
+        groups: [--group fibers --group memory, --group strings --group io]
+        include:
+          - mode: debug
+            groups: --group data --group values --group logs
+    steps:
+      - uses: actions/checkout@v4
+      # The specs are those of this version.
+      - uses: crystal-lang/install-crystal@v1
+        with:
+          crystal: 1.22.3
+      - run: shards install
+      - run: python3 conformance/stdlib.py --jobs 2 --mode ${{ matrix.mode }} ${{ matrix.groups }}
+
   guest-worlds:
     name: Components for the packages of wit-bindgen and WASI (${{ matrix.part }})
     runs-on: ubuntu-latest

@@ -26,8 +26,9 @@ module Awsm::Bindings
     BLOCKED = -1
 
     # What a callback returns to the host.
-    private EXIT = 0
-    private WAIT = 2
+    private EXIT  = 0
+    private YIELD = 1
+    private WAIT  = 2
 
     # A kind of event, and none at all.
     private SUBTASK = 1
@@ -106,7 +107,7 @@ module Awsm::Bindings
     # Continues a task after an event.
     def self.resume(event : Int32, waitable : Int32, result : Int32) : Int32
       task = Memory.pointer(Intrinsics.context_get).as(Void*).as(Task)
-      task.handle(event, waitable, result)
+      event == NONE ? task.poll : task.handle(event, waitable, result)
       task.run
     end
 
@@ -127,7 +128,11 @@ module Awsm::Bindings
       @displaced.try(&.enqueue)
       @displaced = nil
       loop do
-        Runtime.run_all
+        unless Runtime.run_all
+          @@current = nil
+          Intrinsics.context_set(Memory.address(Pointer(UInt8).new(object_id)))
+          return YIELD
+        end
         break unless @@timers.try(&.call(self))
       end
       @@current = nil
@@ -213,9 +218,17 @@ module Awsm::Bindings
       true
     end
 
+    # Handles all events that there are.
+    protected def poll : Nil
+      return if @set == 0
+      event = uninitialized StaticArray(Int32, 2)
+      while (kind = Intrinsics.waitable_set_poll(@set, event)) != NONE
+        handle(kind, event[0], event[1])
+      end
+    end
+
     protected def handle(event : Int32, waitable : Int32, result : Int32) : Nil
       case waitable
-      when 0 then nil
       when @reader
         Intrinsics.waitable_join(waitable, 0)
         @listening = false
@@ -246,7 +259,8 @@ module Awsm::Bindings
     def enter : Nil
       until @@current == self
         @displaced = Fiber.current
-        Intrinsics.stream_write_unit(@writer, 0, 1)
+        # If it does not listen, it is called anyway.
+        Intrinsics.stream_write_unit(@writer, 0, 1) if @listening
         Crystal::Scheduler.awsm_reschedule
       end
     end

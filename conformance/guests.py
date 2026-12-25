@@ -34,7 +34,7 @@ WORLDS = {"caller": KINDS, "implementer": KINDS, "driver": os.path.join(HERE, "g
 FEATURES = ["async", "map", "error-context", "fixed-length-lists", "accessors"]
 # What `driver` and `boss` return: the number of their checks and no failures.
 CHECKS = 39
-CREW_CHECKS = 14
+CREW_CHECKS = 15
 # Programs that this needs.
 SOURCES = {"bindgen": "../src/main.cr", "compose": "compose.cr", "guests_spec": "guests_spec.cr"}
 MODES = {"debug": [], "release": ["--release"]}

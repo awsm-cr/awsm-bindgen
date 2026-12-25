@@ -194,8 +194,9 @@ WebAssembly has no way to look into running functions or to switch between them.
 
 - Fibers have a stack of 256 KiB, or what `-Dfiber_stack=BYTES` says. The main one, for functions that are not `async`, has 1 MiB.
 - No fiber can wait in the `drop` of a resource, or while a constant or class variable is initialized. This ends the instance.
-- There are no backtraces, signals, processes or threads.
-- A component cannot lend out its own resources, which would need a `borrow` in what it returns or passes to an import. This raises.
+- There are no backtraces, signals, processes, pipes, sockets or threads.
+- C libraries other than PCRE2 have to be built for WebAssembly and passed with `--link-flags`, as in `--link-flags='-L lib -lz'`. Crystal's standard library needs OpenSSL for `Digest`, zlib for `Compress`, GMP for `Big`, libyaml and libxml2.
+- A component can pass on what it borrowed and lend what it owns of an imported resource, but not lend a resource that it exports. WIT has no type for that: what an import uses is imported, too, so it is another resource, even if it has the same name. The Component Model does not allow a `borrow` in results, streams and futures at all; such WIT is rejected.
 
 ## Command
 
@@ -227,7 +228,7 @@ awsm-bindgen build [options] SOURCE...
 
 On every push, bindings are generated for the packages that wit-bindgen is tested with and for WASI 0.2 and 0.3, compiled, and linked with components for these worlds. Components written in Rust pass values of every type in both directions.
 
-Bindings for components are generated for the same packages, and each is compiled to a valid component. Components written in Crystal have to pass the same specs as those in Rust, and exchange values of every type with those and with each other, in wasmtime and in awsm. The example above is compiled and run. See [`conformance/`](conformance/README.md).
+Bindings for components are generated for the same packages, and each is compiled to a valid component. Components written in Crystal have to pass the same specs as those in Rust, and exchange values of every type with those and with each other, in wasmtime and in awsm. So do 7,240 examples of the specs of Crystal's own standard library, of which 22 need something that WebAssembly lacks. The example above is compiled and run. See [`conformance/`](conformance/README.md).
 
 ## Development
 

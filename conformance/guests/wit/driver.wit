@@ -12,6 +12,10 @@ interface work {
   /// Returns after some time without the help of others.
   sleep: async func(milliseconds: u32) -> u32;
 
+  // Runs until `stop` is called, without waiting for anything.
+  spin: async func() -> u32;
+  stop: func();
+
   /// Passes values from one call to another. There is no space for values that nobody
   /// receives.
   send: async func(value: u32);

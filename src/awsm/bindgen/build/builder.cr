@@ -63,6 +63,11 @@ module Awsm::Bindgen
       command = ["build", "--cross-compile", "--target", "wasm32-unknown-wasi", "--emit", "llvm-ir", "--no-debug", "-Dwithout_mt", "-Dawsm_bindgen", "-o", base]
       # Optimizing is up to the compiler of the WASI SDK. Code can still ask for it.
       command << "-Drelease" if @options.release?
+      # Nobody has these libraries for WebAssembly by default, and much of what uses them
+      # can do without.
+      flags = @options.link_flags
+      command << "-Dwithout_openssl" unless flags.any?(&.includes?("crypto"))
+      command << "-Dwithout_zlib" unless flags.any?(&.includes?("-lz"))
       command.concat(@options.compiler_flags).concat(@options.sources)
       # Libraries of this system are of no use.
       environment = {"PKG_CONFIG_LIBDIR" => directory, "PKG_CONFIG_PATH" => nil, "CRYSTAL_LIBRARY_PATH" => directory}
@@ -72,7 +77,9 @@ module Awsm::Bindgen
         File.open("#{base}.rewritten.ll", "w") { |output| LLVMIR.rewrite(input, output, @component) }
       end
       run(@tools.program("clang"), [*TARGET, @options.release? ? "-O3" : "-O1", "-Wno-override-module", "-c", "#{base}.rewritten.ll", "-o", "#{base}.o"])
-      Process.parse_arguments(linker.lines.last? || "").skip_while(&.!= "-lc").skip(1)
+      # Commands that look for a library fall back to its usual name.
+      flags = (linker.lines.last? || "").gsub(/`.*?printf %s '(.*?)'`/) { $1 }
+      Process.parse_arguments(flags).skip_while(&.!= "-lc").skip(1)
     end
 
     @component = false

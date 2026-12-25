@@ -23,6 +23,7 @@ class Fiber
   end
 
   def self.yield : Nil
+    Awsm::Bindings::Runtime::Events.turn
     Fiber.current.enqueue
     Fiber.suspend
   end
@@ -78,7 +79,11 @@ class Crystal::Scheduler
       current.awsm_context.value.resumable = 1
       return Awsm::Bindings::Runtime.pause
     end
-    resume(fiber) unless fiber == current
+    if fiber != current
+      resume(fiber)
+    elsif Awsm::Bindings::Runtime.impatient?
+      Awsm::Bindings::Runtime.switch
+    end
     true
   end
 

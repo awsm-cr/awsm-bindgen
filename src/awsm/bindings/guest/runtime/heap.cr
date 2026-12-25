@@ -36,8 +36,9 @@ module Awsm::Bindings::Runtime
     private MIN_GROWTH =   4_u32
     private MAX_GROWTH = 256_u32
 
-    # Collecting garbage is worth it after this many bytes.
-    private MIN_THRESHOLD = 2_u32 << 20
+    # Collecting garbage is worth it after this many bytes. With `-Dgc_stress`, it is
+    # done all the time, to find out whether it is right.
+    private MIN_THRESHOLD = {{ flag?(:gc_stress) ? 4096_u32 : 2097152_u32 }}
 
     struct Block
       # The address, and how many units there are.
@@ -479,7 +480,7 @@ module Awsm::Bindings::Runtime
       end
       @@live = live
       @@allocated = 0_u32
-      @@threshold = live > MIN_THRESHOLD ? live : MIN_THRESHOLD
+      @@threshold = live > MIN_THRESHOLD && !{{ flag?(:gc_stress) }} ? live : MIN_THRESHOLD
     end
 
     # Lets free objects of a block be allocated.

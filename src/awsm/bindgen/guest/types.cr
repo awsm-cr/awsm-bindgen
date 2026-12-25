@@ -176,8 +176,10 @@ module Awsm::Bindgen
       when WIT::ListType then pointer(value, "size") if !type.length && (bytes?(type) || number?(type.element))
       when WIT::OwnType  then [exported?(type.resource) ? "#{name(type.resource)}::TYPE.give(#{value})" : "#{value}.release"]
       when WIT::BorrowType
-        # Such a type can only occur in parameters of exports.
-        [exported?(type.resource) ? %(raise("components cannot lend their own resources")) : "#{value}.handle"]
+        # Imports cannot mention a resource that is exported (a world gives them one
+        # that is imported), and results cannot contain what is lent. So nothing calls
+        # code for that.
+        [exported?(type.resource) ? UNUSED : "#{value}.handle"]
       when WIT::StreamType, WIT::FutureType
         endpoint = @endpoints.reference(type, self, @scope)
         [endpoint ? "#{value}.lower(#{endpoint})" : UNUSED]

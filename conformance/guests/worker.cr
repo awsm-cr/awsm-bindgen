@@ -41,6 +41,22 @@ class Crew
     @mail.receive
   end
 
+  @spinning = false
+
+  def spin : UInt32
+    @spinning = true
+    turns = 0_u32
+    while @spinning
+      Fiber.yield
+      turns += 1
+    end
+    turns
+  end
+
+  def stop : Nil
+    @spinning = false
+  end
+
   def sum(count : UInt32) : UInt64
     results = Channel(UInt32).new
     count.times do |i|

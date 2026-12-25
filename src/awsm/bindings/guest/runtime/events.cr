@@ -48,6 +48,21 @@ module Awsm::Bindings::Runtime
     # whether there was one.
     class_property poll : Proc(Bool)?
 
+    # How often fibers may let others go first before it is the host's turn.
+    PATIENCE = 256
+
+    # How many of these are left.
+    class_property turns = PATIENCE
+
+    # Is told when a fiber lets others go first. Fibers that never do anything else do
+    # not keep others from noticing that what they wait for has happened.
+    def self.turn : Nil
+      @@turns = @@turns &- 1
+      return unless @@turns & 15 == 0
+      fire
+      @@poll.try(&.call)
+    end
+
     private def self.timers : Array(Timer)
       @@timers ||= [] of Timer
     end

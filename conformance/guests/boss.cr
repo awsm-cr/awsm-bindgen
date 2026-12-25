@@ -37,6 +37,8 @@ class Checks
     expect("calls wait at the same time", (Time.instant - start).total_milliseconds < 340, true)
     expect("many calls", together((0_u32...100_u32).map { |i| -> { Work.sleep(i % 10) } }).sum, 450)
     expect("fibers with calls", Work.sum(200), (0...200).sum { |i| i % 7 + i })
+    spinning = [-> { Work.spin }, -> { Work.sleep(20).tap { Work.stop } }]
+    expect("a call that does not wait", together(spinning).size, 2)
     select
     when timeout(5.milliseconds)
       expect("timeout", true, true)
