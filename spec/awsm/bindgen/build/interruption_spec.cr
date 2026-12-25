@@ -23,6 +23,7 @@ private def program(functions : String) : Awsm::AST::Module
       (func $collect (export "__awsm_collect"))
       (func $boundary (export "__awsm_boundary"))
       (func $unswitchable (export "__awsm_unswitchable"))
+      (func $bounded (export "__awsm_bounded"))
       (func $overflow (export "__awsm_overflow") (unreachable))
       (func $double (param i32) (result i32)
         (call $switch)
@@ -202,6 +203,21 @@ describe Awsm::Bindgen::Interruption do
     run(mod, 0).result.should eq 5
     run(mod, 0).quiet.should be_false
     interruptions(functions, 0, 1).should eq [0, 0]
+  end
+
+  it "believes functions that say that they allocate only a little" do
+    functions = ->(marker : String) { <<-WAT }
+      (func $allocate
+        #{marker}
+        (loop $again
+          (call $collect)
+          (br_if $again (i32.const 0))))
+      (func $test (param $n i32) (result i32)
+        (call $allocate)
+        (throw $e (i32.const 1)))
+      WAT
+    interruptions(functions.call(""), 1).should eq [1]
+    interruptions(functions.call("(call $bounded)"), 1).should eq [0]
   end
 
   it "does not let other fibers run where they must not" do

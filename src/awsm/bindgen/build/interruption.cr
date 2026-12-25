@@ -16,6 +16,9 @@ module Awsm::Bindgen
   #   garbage. That caller can continue it by calling the same function again.
   # * `__awsm_unswitchable` is used by functions during which other fibers must not
   #   run.
+  # * `__awsm_bounded` is used by functions that allocate a little at most, or not
+  #   often. Before an exception is raised, garbage does not have to be collected for
+  #   them.
   # * `__awsm_overflow` is called when a stack is too small.
   #
   # Only functions that may be interrupted change, but that is what most of a Crystal

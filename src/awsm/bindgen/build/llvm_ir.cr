@@ -120,6 +120,8 @@ module Awsm::Bindgen
       @function << line
     end
 
+    # Replaces a landing pad. Once an exception got there, garbage can be collected
+    # again (see `Interruption`).
     private def add_pad(value : String, type : String) : Nil
       name = "awsm.#{@count += 1}"
       @renamed["%#{@label}"] = "%#{name}.body"
@@ -133,6 +135,7 @@ module Awsm::Bindgen
           catchret from %#{name}.pad to label %#{name}.body
 
         #{name}.body:
+          call void asm sideeffect "i32.const 0\\0Aglobal.set __awsm_quiet", "~{memory}"()
           %#{name}.type = load i32, ptr %#{name}.exception, align 4
           %#{name}.half = insertvalue #{type} undef, ptr %#{name}.exception, 0
           #{value} = insertvalue #{type} %#{name}.half, i32 %#{name}.type, 1

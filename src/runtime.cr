@@ -1,3 +1,7 @@
+{% if !flag?(:docs) && compare_versions(Crystal::VERSION, "1.22.0") < 0 %}
+  {% raise "awsm-bindgen/runtime needs Crystal 1.22 or newer, not #{Crystal::VERSION}" %}
+{% end %}
+
 require "./awsm/bindings/guest/runtime/exceptions"
 require "./awsm/bindings/guest/runtime/machine"
 require "./awsm/bindings/guest/runtime/vector"

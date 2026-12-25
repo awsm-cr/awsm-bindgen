@@ -159,7 +159,7 @@ awsm-bindgen --guest wit -o src/bindings.cr
 awsm-bindgen build src/lines.cr -o app.wasm --release
 ```
 
-This needs Crystal, and what Crystal lacks for WebAssembly, which is downloaded once: the compiler, linker and C library of the [WASI SDK](https://github.com/WebAssembly/wasi-sdk), and an adapter for the version of WASI that Crystal uses, from [wasmtime](https://github.com/bytecodealliance/wasmtime). Programs that use `Regex` also get [PCRE2](https://github.com/PCRE2Project/pcre2), which is compiled once. These are pinned releases whose hashes are checked. They are kept in `~/.cache/awsm-bindgen`, or in `AWSM_BINDGEN_TOOLS`.
+This needs Crystal 1.22 or newer, and what Crystal lacks for WebAssembly, which is downloaded once: the compiler, linker and C library of the [WASI SDK](https://github.com/WebAssembly/wasi-sdk), and an adapter for the version of WASI that Crystal uses, from [wasmtime](https://github.com/bytecodealliance/wasmtime). Programs that use `Regex` also get [PCRE2](https://github.com/PCRE2Project/pcre2), which is compiled once. These are pinned releases whose hashes are checked. They are kept in `~/.cache/awsm-bindgen`, or in `AWSM_BINDGEN_TOOLS`.
 
 Programs without a world can be built, too. With `require "awsm-bindgen/runtime"`, the component runs like any other program, as in `awsm run app.wasm`.
 
@@ -188,7 +188,7 @@ Exceptions, fibers and garbage collection work as in other Crystal programs, on 
 - Functions that are not `async` can use fibers, too, and wait for them and for time to pass. But the Component Model does not let them wait for the host: an `async` import or a stream that is not ready raises `Awsm::Bindings::WouldBlockError`. Fibers that are left when they return continue during the next call.
 - Fibers of `async` functions sleep by means of `wasi:clocks@0.3.0`, which becomes an import if a program does that.
 
-WebAssembly has no way to look into running functions or to switch between them. So `awsm-bindgen build` changes all functions during which garbage may be collected or other fibers may run: they can save their variables in memory, return, and continue later.
+WebAssembly has no way to look into running functions or to switch between them. So `awsm-bindgen build` changes all functions during which garbage may be collected or other fibers may run: they can save their variables in memory, return, and continue later. This makes components 4 to 8 % larger. Functions that neither allocate nor wait, nor call others that do, are left as they are. A loop in a function that does can be slower: a sort of an array took 15 % longer, and a sieve that was inlined into such a function 1.5 times as long. Put a loop that has to be fast into a function of its own, with `@[NoInline]`.
 
 ### Limits
 

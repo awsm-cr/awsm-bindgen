@@ -21,6 +21,7 @@ module Awsm::Bindgen
       private COLLECT      = "__awsm_collect"
       private BOUNDARY     = "__awsm_boundary"
       private UNSWITCHABLE = "__awsm_unswitchable"
+      private BOUNDED      = "__awsm_bounded"
 
       # A function with its calls of others that can be interrupted.
       private class Function
@@ -34,6 +35,9 @@ module Awsm::Bindgen
 
         # Whether other fibers must not run meanwhile.
         property? unswitchable = false
+
+        # Whether it only allocates a little, although its code does not show that.
+        property? bounded = false
 
         def initialize(body : AST::Expression)
           @flow = Flow.new(body)
@@ -97,7 +101,7 @@ module Awsm::Bindgen
 
       # Whether calls of a function only say something about the caller.
       def marker?(index : UInt32) : Bool
-        index == @exports[BOUNDARY]? || index == @exports[UNSWITCHABLE]?
+        {BOUNDARY, UNSWITCHABLE, BOUNDED}.any? { |marker| index == @exports[marker]? }
       end
 
       # The calls in a function that can be interrupted, by their index.
@@ -162,11 +166,15 @@ module Awsm::Bindgen
       end
 
       private def mark : Nil
-        {BOUNDARY, UNSWITCHABLE}.each do |marker|
+        {BOUNDARY, UNSWITCHABLE, BOUNDED}.each do |marker|
           index = @exports[marker]? || next
           @callers[{:function, index}]?.try &.each do |caller, _|
             function = @functions[caller - @imports]
-            marker == BOUNDARY ? (function.boundary = true) : (function.unswitchable = true)
+            case marker
+            when BOUNDARY then function.boundary = true
+            when BOUNDED  then function.bounded = true
+            else               function.unswitchable = true
+            end
           end
         end
       end
@@ -214,6 +222,7 @@ module Awsm::Bindgen
         # Functions that call themselves are not.
         @bounded[index] = false
         function = @functions[index - @imports]
+        return @bounded[index] = true if function.bounded?
         @bounded[index] = function.flow.calls.each_with_index.all? do |instruction, call|
           targets = targets(instruction)
           next true unless targets.any? { |target| kinds[target].collect? }

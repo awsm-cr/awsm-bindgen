@@ -8,6 +8,7 @@ module GC
   # :nodoc:
   @[NoInline]
   def self.malloc(size : LibC::SizeT) : Void*
+    __awsm_bounded
     object = Awsm::Bindings::Runtime::Heap.allocate(size.to_u32!, atomic: false)
     oom(size) if object.null?
     object
@@ -16,6 +17,7 @@ module GC
   # :nodoc:
   @[NoInline]
   def self.malloc_atomic(size : LibC::SizeT) : Void*
+    __awsm_bounded
     object = Awsm::Bindings::Runtime::Heap.allocate(size.to_u32!, atomic: true)
     oom(size) if object.null?
     object

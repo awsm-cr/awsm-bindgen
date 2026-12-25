@@ -26,6 +26,12 @@ fun __awsm_unswitchable : Nil
 end
 
 # :nodoc:
+@[NoInline]
+fun __awsm_bounded : Nil
+  asm("nop\nnop\nnop\nnop" ::: "memory" : "volatile")
+end
+
+# :nodoc:
 # Called when a function needs more of the stack than there is.
 @[NoInline]
 fun __awsm_overflow : Nil

@@ -114,6 +114,7 @@ module Crystal
   @[NoInline]
   def self.once(flag : Bool*, initializer : Void*)
     __awsm_unswitchable
+    __awsm_bounded
     Awsm::Bindings::Runtime.unswitchable do
       Once.exec(flag, &Proc(Nil).new(initializer, Pointer(Void).null))
     end

@@ -30,6 +30,7 @@ describe Awsm::Bindgen::LLVMIR do
     ir.should contain %(personality ptr @__gxx_wasm_personality_v0 {)
     ir.should contain %("a rescue":                                       ; preds = %entry\n  %awsm.1.switch = catchswitch within none [label %awsm.1.catch] unwind to caller\n)
     ir.should contain %(  %1 = insertvalue %landing_pad %awsm.1.half, i32 %awsm.1.type, 1\n  %2 = extractvalue %landing_pad %1, 1\n)
+    ir.should contain %(awsm.1.body:\n  call void asm sideeffect "i32.const 0\\0Aglobal.set __awsm_quiet", "~{memory}"()\n)
     ir.should contain "phi i32 [ %0, %out ], [ %2, %awsm.1.body ]"
     ir.should_not contain "landingpad"
     ir.should_not contain "cleanup"
