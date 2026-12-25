@@ -1,0 +1,14 @@
+package test:checked@1.0.0;
+
+interface files {
+  resource file;
+  record entry { name: string }
+}
+
+world checked {
+  import files;
+  import get: func(name: string) -> u32;
+
+  use files.{file, entry};
+  export run: func(file: borrow<file>, entry: entry) -> u32;
+}

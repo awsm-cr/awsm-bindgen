@@ -1,7 +1,9 @@
 require "spec"
-require "compiler/crystal/syntax"
 require "../src/awsm-bindgen"
+require "../src/bindings"
 
-def assert_valid_crystal(code : String) : Crystal::ASTNode
-  Crystal::Parser.parse(code)
+# Generates bindings while the program is compiled. In its own specs, the shard
+# cannot be required by its name.
+macro bindings(path, world)
+  {{ run("../src/cli", path, "--world=#{world.id}").stringify.gsub(/require "awsm-bindgen\/bindings"/, "").id }}
 end

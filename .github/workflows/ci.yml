@@ -19,55 +19,59 @@ jobs:
     uses: awsm-cr/awsm/.github/workflows/docs.yml@main
 
   test:
-    name: Test
-    runs-on: ubuntu-latest
-
+    name: Specs (${{ matrix.os }}${{ matrix.flags }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # The specs run components, for which there is a compiler per architecture.
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+        flags: ["", " -Dmt"]
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Install Crystal
-        uses: crystal-lang/install-crystal@v1
+      - uses: actions/checkout@v4
+      - uses: crystal-lang/install-crystal@v1
         with:
           crystal: latest
-
-      - name: Install dependencies
-        run: shards install
-
-      - name: Run tests
-        run: crystal spec
+      - run: shards install
+      - run: crystal spec${{ matrix.flags }}
 
   format:
-    name: Format Check
+    name: Format check
     runs-on: ubuntu-latest
-
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Install Crystal
-        uses: crystal-lang/install-crystal@v1
+      - uses: actions/checkout@v4
+      - uses: crystal-lang/install-crystal@v1
         with:
           crystal: latest
+      - run: crystal tool format --check
 
-      - name: Check formatting
-        run: crystal tool format --check
-
-  multi-threading:
-    name: Multi-threading Test
+  guests:
+    name: Specs with rebuilt guests
     runs-on: ubuntu-latest
-
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
-
-      - name: Install Crystal
-        uses: crystal-lang/install-crystal@v1
+      - uses: actions/checkout@v4
+      - uses: crystal-lang/install-crystal@v1
         with:
           crystal: latest
+      - uses: bytecodealliance/actions/wasm-tools/setup@v1
+        with:
+          version: 1.264.0
+      - run: rustup toolchain install 1.97.1 --profile minimal --target wasm32-unknown-unknown
+      - run: shards install
+      - run: RUSTUP_TOOLCHAIN=1.97.1 spec/guests/build.sh
+      - run: crystal spec spec/awsm/bindings
 
-      - name: Install dependencies
-        run: shards install
-
-      - name: Run tests with multi-threading
-        run: crystal spec -Dmt
+  conformance:
+    name: Bindings for the packages of wit-bindgen and WASI
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: crystal-lang/install-crystal@v1
+        with:
+          crystal: latest
+      - uses: bytecodealliance/actions/wasm-tools/setup@v1
+        with:
+          version: 1.264.0
+      - run: shards install
+      - run: crystal build conformance/generate.cr -o generate
+      - run: python3 conformance/run.py ./generate

@@ -1,0 +1,70 @@
+module Awsm::Bindgen
+  # :nodoc:
+  # Collects lines of Crystal code with the indentation and the blank lines that
+  # `crystal tool format` leaves alone.
+  class Output
+    @depth = 0
+    @blank = false
+    @empty = true
+
+    def initialize(@io : IO)
+    end
+
+    def line(text : String) : Nil
+      @io << '\n' if @blank
+      @blank = false
+      @empty = false
+      @depth.times { @io << "  " }
+      @io << text << '\n'
+    end
+
+    # Separates what follows by a blank line, unless a block has just begun.
+    def gap : Nil
+      @blank = !@empty
+    end
+
+    def block(header : String, & : ->) : Nil
+      line(header)
+      @depth += 1
+      @empty = true
+      yield
+      @depth -= 1
+      @blank = false
+      @empty = false
+      line("end")
+    end
+
+    # Like `#block`, for a definition that is set apart from others.
+    def definition(header : String, & : ->) : Nil
+      block(header) { yield }
+      gap
+    end
+
+    # Writes lines whose second parts start in the same column.
+    def table(rows : Array({String, String})) : Nil
+      width = rows.max_of? { |left, _| left.size } || 0
+      rows.each { |left, right| line("#{left.ljust(width)} #{right}".rstrip) }
+    end
+
+    # Writes a comment. Text of others cannot get out of it.
+    def comment(text : String) : Nil
+      text.each_line do |line|
+        line = line.gsub(/[[:cntrl:]]+/, " ").rstrip
+        line(line.empty? ? "#" : "# #{line}")
+      end
+    end
+
+    # Writes the documentation of a WIT definition.
+    def docs(metadata : Component::WIT::Metadata) : Nil
+      docs(metadata.docs, metadata.deprecated)
+    end
+
+    def docs(text : String?, deprecated : String? = nil) : Nil
+      # Crystal gives a meaning to some first lines.
+      comment(text.lstrip.sub(/\A:(\w+):/, "\\1:")) if text && !text.blank?
+      return unless deprecated
+      line("#") if text && !text.blank?
+      comment("DEPRECATED: since version #{deprecated}")
+    end
+  end
+end

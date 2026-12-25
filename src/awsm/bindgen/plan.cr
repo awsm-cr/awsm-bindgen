@@ -1,0 +1,107 @@
+module Awsm::Bindgen
+  # :nodoc:
+  # Decides what is generated for a world, and gives everything its place.
+  #
+  # ```text
+  # App                         the world: its types, Host, Instance
+  # App::Wasi::Io::Poll         an imported interface
+  # App::Log                    one that is imported by a plain name
+  # App::Exports::Wasi::Io::…   the same for exports
+  # ```
+  class Plan
+    # Constants of the root module, and of modules for imported interfaces.
+    private ROOT    = {"WORLD", "Host", "Instance", "Exports"}
+    private IMPORTS = {"Host"}
+
+    getter world : WIT::World
+    getter root : Scope
+
+    # The module for exported interfaces.
+    getter exports_root : Scope
+
+    # The items of the world itself.
+    getter main : Unit
+
+    getter imports = [] of Unit
+    getter exports = [] of Unit
+
+    # Functions that the world itself exports.
+    getter functions : Array(WIT::Function)
+
+    def initialize(@world : WIT::World, module_name : String)
+      @root = Scope.new(module_name, nil, ROOT)
+      @packages = {} of {Scope, String} => Scope
+      @versions = {} of {String, String} => Set(String?)
+      each_interface { |_, interface| package_versions(interface.package) << interface.package.version }
+      imports = interfaces(@world.imports)
+      exports = interfaces(@world.exports)
+      @exports_root = @root.reserved("Exports")
+      # Packages come first, so that their names do not depend on other items.
+      places = {imports.map { |key, item| place(@root, key, item) }, exports.map { |key, item| place(@exports_root, key, item) }}
+      types = @world.imports.select { |_, item| item.is_a?(WIT::TypeDef) }.transform_values(&.as(WIT::TypeDef))
+      @main = Unit.new(nil, @world, @root, types, functions(@world.imports))
+      @functions = functions(@world.exports)
+      add(imports, places[0], @imports)
+      add(exports, places[1], @exports, exported: true)
+    end
+
+    # The unit that a type belongs to when it is used in the given one.
+    def owner(type : WIT::TypeDef, unit : Unit) : Unit
+      owner = type.owner
+      return unit if owner == unit.item
+      return @main if owner.is_a?(WIT::World)
+      found = find(@exports, owner) if unit.exported?
+      found || find(@imports, owner) || raise WIT::ResolutionError.new("world `#{@world.name}` lacks the interface of type `#{type.name}`")
+    end
+
+    # Follows a type to its definition, which is not another name.
+    def original(type : WIT::TypeDef, unit : Unit) : {WIT::TypeDef, Unit}
+      unit = owner(type, unit)
+      while (definition = type.definition).is_a?(WIT::TypeDef)
+        type = definition
+        unit = owner(type, unit)
+      end
+      {type, unit}
+    end
+
+    private def find(units : Array(Unit), interface : WIT::Interface) : Unit?
+      units.find { |unit| unit.item == interface && unit.key == interface.id }
+    end
+
+    private def functions(items) : Array(WIT::Function)
+      items.values.compact_map(&.as?(WIT::Function))
+    end
+
+    private def interfaces(items) : Array({String, WIT::Interface})
+      items.compact_map { |key, item| {key, item.interface} if item.is_a?(WIT::InterfaceItem) }
+    end
+
+    private def each_interface(& : String, WIT::Interface ->) : Nil
+      {@world.imports, @world.exports}.each do |items|
+        interfaces(items).each { |key, interface| yield key, interface }
+      end
+    end
+
+    private def package_versions(package) : Set(String?)
+      @versions[{package.namespace, package.name}] ||= Set(String?).new
+    end
+
+    # The module that is to contain the one of the interface, and its name.
+    private def place(root : Scope, key : String, interface : WIT::Interface) : {Scope, String}
+      return {root, key} unless key == interface.id
+      package = interface.package
+      parts = package.namespace.split(':') + package.name.split('/')
+      name = parts.pop
+      scope = parts.reduce(root) { |parent, part| @packages[{parent, part}] ||= parent.nested(part) }
+      version = package.version || "0" if package_versions(package).size > 1
+      {@packages[{scope, "#{name}@#{version}"}] ||= scope.nested(name, version: version), interface.name.not_nil!}
+    end
+
+    private def add(interfaces, places, units : Array(Unit), exported : Bool = false) : Nil
+      interfaces.zip(places) do |(key, interface), (parent, name)|
+        scope = parent.nested(name, exported ? [] of String : IMPORTS)
+        units << Unit.new(key, interface, scope, interface.types, interface.functions.values, exported)
+      end
+    end
+  end
+end

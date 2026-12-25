@@ -4,5 +4,6 @@
 /.shards/
 *.dwarf
 shard.lock
-spec/fixtures/
+/spec/guests/target/
+/conformance/.work/
 shard.override.yml

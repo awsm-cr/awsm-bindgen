@@ -1,0 +1,12 @@
+package test:echo;
+
+world echo {
+  union thing {
+    number(u64),
+    text(string),
+    names(list<string>),
+  }
+
+  export echo-thing: func(value: thing) -> thing;
+  export echo-error: func(value: error-context) -> error-context;
+}

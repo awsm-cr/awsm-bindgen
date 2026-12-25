@@ -1,0 +1,84 @@
+module Awsm::Bindgen
+  # :nodoc:
+  # Writes what a component implements: the exports of a world.
+  class Exports
+    def initialize(@plan : Plan, @output : Output)
+    end
+
+    # Writes the class for an exported interface.
+    def write_interface(unit : Unit) : Nil
+      @output.docs(unit.item.metadata)
+      @output.line("#") if unit.item.metadata.docs
+      @output.comment("The interface `#{unit.key}` of an instance.")
+      @output.definition("class #{unit.scope.name}") do
+        Definitions.new(@plan, unit, @output).write
+        unit.resources.each { |resource| write_resource(unit, resource) }
+        types = Types.new(@plan, unit, unit.scope, "@context")
+        @output.line("# :nodoc:")
+        @output.definition("def initialize(@context : #{types.bindings("Context")})") { }
+        write_functions(unit.free_functions, types, "#{unit.key}#")
+      end
+    end
+
+    private def write_resource(unit : Unit, resource : WIT::TypeDef) : Nil
+      scope = unit.scope(resource)
+      types = Types.new(@plan, unit, scope, "@context")
+      @output.docs(resource.metadata)
+      @output.line("#") if resource.metadata.docs
+      @output.comment("A handle to a resource of the component. Drop it when it is not needed any more.")
+      @output.definition("class #{scope.name} < #{types.bindings("GuestResource")}") do
+        write_functions(unit.methods(resource), types, "#{unit.key}#", {"drop", "handle"})
+      end
+    end
+
+    private def write_functions(functions : Array(WIT::Function), types : Types, path : String, reserved = [] of String, names = Names.new(Names::METHODS + reserved.to_a)) : Nil
+      functions.each do |function|
+        signature = Signature.new(function, names)
+        @output.docs(function.metadata)
+        @output.definition(signature.header(types)) do
+          args = signature.params.map { |name, type| types.lower(type, name) }
+          args.unshift("handle") if function.kind.method?
+          call = "@context.call(#{args.unshift("#{path}#{function.name}".inspect).join(", ")})"
+          result = function.result
+          @output.line(result ? types.lift(result, call) : call)
+        end
+      end
+    end
+
+    # Writes the class for instances of the world.
+    def write_instance : Nil
+      scope = @plan.root.reserved("Instance")
+      types = Types.new(@plan, @plan.main, scope, "@context")
+      names = Names.new(Names::METHODS + ["untyped"])
+      interfaces = accessors(names)
+      @output.comment("An instance of a component for the world `#{@plan.world.name}`.")
+      @output.definition("class Instance") do
+        interfaces.each do |name, unit|
+          @output.comment("The exported interface `#{unit.key}`.")
+          @output.line("getter #{name} : #{scope.reference(unit.scope)}")
+          @output.gap
+        end
+        @output.comment("The instance with untyped exports.")
+        @output.line("getter untyped : #{types.runtime("Instance")}")
+        @output.gap
+        @output.line("# :nodoc:")
+        @output.definition("def initialize(@untyped : #{types.runtime("Instance")})") do
+          @output.line("@context = #{types.bindings("Context")}.new(@untyped.store, @untyped)")
+          interfaces.each { |name, unit| @output.line("@#{name} = #{scope.reference(unit.scope)}.new(@context)") }
+        end
+        write_functions(@plan.functions, types, "", names: names)
+      end
+    end
+
+    # Method names for the exported interfaces. They include the package only when
+    # several interfaces have the same name.
+    private def accessors(names : Names) : Array({String, Unit})
+      short = @plan.exports.map { |unit| unit.item.as(WIT::Interface).name.try { |name| unit.key.try(&.includes?('/')) ? name : nil } || unit.key.not_nil! }
+      counts = short.tally
+      @plan.exports.zip(short).map do |unit, name|
+        name = unit.key.not_nil!.partition('@').first if counts[name] > 1
+        {names.allocate(Names.method(name)), unit}
+      end
+    end
+  end
+end

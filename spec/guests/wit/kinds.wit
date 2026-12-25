@@ -1,0 +1,164 @@
+package test:kinds@1.2.0;
+
+/// Every type that is not a handle.
+interface values {
+  type byte = u8;
+  type name = string;
+
+  /// One of each primitive.
+  record scalars {
+    flag: bool,
+    small: s8,
+    byte: byte,
+    short: s16,
+    word: u16,
+    int: s32,
+    uint: u32,
+    long: s64,
+    big: u64,
+    single: f32,
+    double: f64,
+    letter: char,
+    text: name,
+  }
+
+  enum color {
+    red,
+    /// The name of a Crystal type.
+    nil,
+    dark-blue,
+  }
+
+  flags access {
+    read,
+    write,
+    /// A member that Crystal defines itself.
+    all,
+  }
+
+  variant shape {
+    /// Nothing at all.
+    none,
+    circle(f64),
+    label(name),
+    tagged(tuple<color, access>),
+  }
+
+  record nested {
+    shapes: list<shape>,
+    maybe: option<option<u32>>,
+    missing: option<string>,
+    outcomes: list<result<string, shape>>,
+    grid: list<list<u16>>,
+    bytes: list<byte>,
+    index: map<string, list<color>>,
+    corners: list<s16, 4>,
+    digest: list<u8, 4>,
+    /// Methods that every object has.
+    hash: u32,
+    class: string,
+  }
+
+  echo-scalars: func(value: scalars) -> scalars;
+  echo-nested: func(value: nested) -> nested;
+  /// Results without payloads.
+  invert: func(value: result) -> result;
+  check: func(value: result<u32, shape>) -> result<_, shape>;
+  describe: func(error: error-context) -> string;
+  slow: async func(value: shape, end: u32) -> option<shape>;
+
+  level: get() -> u32;
+  level: set(value: u32) -> result<_, string>;
+}
+
+/// Resources, and handles within other types.
+interface objects {
+  resource file {
+    constructor(name: string);
+    name: func() -> string;
+    rename: func(name: string);
+    size: async func() -> u64;
+    open: static func(name: string) -> result<file, string>;
+    mode: get() -> u8;
+    mode: set(value: u8);
+  }
+  type document = file;
+
+  record slot {
+    label: string,
+    file: file,
+  }
+
+  merge: func(files: list<borrow<file>>, target: file) -> slot;
+  take: func(slot: slot) -> option<document>;
+}
+
+/// Streams and futures.
+interface transfers {
+  use values.{shape};
+  use objects.{file};
+
+  /// Each byte incremented.
+  bytes: async func(data: stream<u8>) -> stream<u8>;
+  shapes: async func(items: stream<shape>) -> stream<shape>;
+  files: async func(items: stream<file>) -> stream<file>;
+  /// The number of elements without a type.
+  count: async func(ticks: stream) -> u32;
+  later: async func(value: future<shape>) -> future<result<shape, string>>;
+  signal: async func(before: future) -> future;
+}
+
+/// The functions of all of the interfaces above, passed on by the guest.
+interface passed-on {
+  use values.{scalars, nested, shape};
+  use objects.{file, slot};
+
+  echo-scalars: func(value: scalars) -> scalars;
+  echo-nested: func(value: nested) -> nested;
+  invert: func(value: result) -> result;
+  check: func(value: result<u32, shape>) -> result<_, shape>;
+  describe: func(error: error-context) -> string;
+  slow: async func(value: shape, end: u32) -> option<shape>;
+  /// Sets the level and returns the one from before.
+  exchange-level: func(value: u32) -> result<u32, string>;
+
+  /// Uses everything that a file can do, and returns what it was told.
+  use-file: async func(name: string) -> list<string>;
+  open: func(name: string) -> result<file, string>;
+  merge: func(first: borrow<file>, second: borrow<file>, target: file) -> slot;
+  take: func(slot: slot) -> option<file>;
+
+  bytes: async func(data: stream<u8>) -> stream<u8>;
+  shapes: async func(items: stream<shape>) -> stream<shape>;
+  files: async func(items: stream<file>) -> stream<file>;
+  count: async func(ticks: stream) -> u32;
+  later: async func(value: future<shape>) -> future<result<shape, string>>;
+  signal: async func(before: future) -> future;
+}
+
+/// A guest that calls its imports.
+world caller {
+  import values;
+  import objects;
+  import transfers;
+  /// Functions and interfaces of the world itself.
+  use values.{color};
+  record note { text: string, color: color }
+  import log: func(note: note);
+  import clock: interface {
+    now: func() -> u64;
+  }
+
+  export passed-on;
+  export run: func(note: note) -> u64;
+  export clock: interface {
+    now: func() -> u64;
+  }
+}
+
+/// A guest that implements them.
+world implementer {
+  export values;
+  export objects;
+  export transfers;
+}

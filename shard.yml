@@ -7,6 +7,8 @@ authors:
 crystal: '>= 1.18.2'
 
 dependencies:
+  awsm-component-runtime:
+    github: awsm-cr/awsm-component-runtime
   awsm-wit:
     github: awsm-cr/awsm-wit
 
