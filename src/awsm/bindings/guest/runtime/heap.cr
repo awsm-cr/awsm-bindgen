@@ -337,12 +337,21 @@ module Awsm::Bindings::Runtime
       end
     end
 
+    # Lets garbage be collected as soon as possible, as memory is running out, unless
+    # there is not much yet.
+    private def self.want_collection : Nil
+      return if @@allocated < @@threshold >> 2
+      @@allocated = @@threshold
+      Machine.due = 1
+    end
+
     # Gets more memory.
     private def self.grow(units : UInt32) : Bool
       pages = (units &+ 3) >> 2
       growth = (@@size >> (PAGE_BITS + 2)).to_u32!.clamp(MIN_GROWTH, MAX_GROWTH)
       old = pages < growth ? LibIntrinsics.wasm_memory_grow(0, growth) : -1
       if old == -1
+        want_collection if pages < growth
         growth = pages
         old = LibIntrinsics.wasm_memory_grow(0, growth)
         return false if old == -1

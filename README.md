@@ -193,7 +193,7 @@ WebAssembly has no way to look into running functions or to switch between them.
 ### Limits
 
 - Fibers have a stack of 256 KiB, or what `-Dfiber_stack=BYTES` says. The main one, for functions that are not `async`, has 1 MiB.
-- Garbage of code without loops or recursion stays until the next place where it can be collected, so memory can grow by that much. The same is true for what is allocated in a `drop`.
+- Garbage of code without loops or recursion stays until the next place where it can be collected, so memory can grow by that much. The same is true for what is allocated in a `drop`, or while a constant or class variable is initialized that a function without any such place uses first.
 - An object is garbage as soon as nothing will use it any more, even if a variable that refers to it still exists. So its `finalize` can be called, and a `WeakRef` to it become empty, before the end of the method.
 - No fiber can wait in the `drop` of a resource, or while a constant or class variable is initialized. This ends the instance.
 - There are no backtraces, signals, processes, pipes, sockets or threads.

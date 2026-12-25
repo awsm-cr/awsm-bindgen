@@ -60,7 +60,7 @@ module Awsm::Bindings::Runtime
       @@base, @@size = Heap.range
       Heap.start_marking
       mark_all(pointerof(LibC.__global_base).address.to_u32!, pointerof(LibC.__heap_base).address.to_u32!)
-      Fiber.unsafe_each { |fiber| fiber.each_stack_part { |from, to| mark_all(from, to) } }
+      Fiber.unsafe_each { |fiber| fiber.each_stack_part { |from, to| mark_stack(from, to) } }
       mark_ready
       follow
       clear_links
@@ -74,6 +74,19 @@ module Awsm::Bindings::Runtime
       address = (from &+ 3) & ~3_u32
       while address < to
         mark(Pointer(UInt32).new(address.to_u64!).value)
+        address &+= 4
+      end
+    end
+
+    # Marks the objects that variables refer to. Loops that go backwards start with the
+    # address after an object, and that may be the only one there is.
+    private def self.mark_stack(from : UInt32, to : UInt32) : Nil
+      address = (from &+ 3) & ~3_u32
+      while address < to
+        value = Pointer(UInt32).new(address.to_u64!).value
+        mark(value)
+        # The sizes of all objects are multiples of 16.
+        mark(value &- 1) if value & 15 == 0
         address &+= 4
       end
     end

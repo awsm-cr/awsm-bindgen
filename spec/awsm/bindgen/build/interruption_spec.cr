@@ -388,6 +388,54 @@ describe Awsm::Bindgen::Interruption do
     run(mod, 65_000).result.should be_nil
   end
 
+  # The optimizer may keep nothing but `pointer - 8` if it needs `pointer[i - 1]`.
+  it "saves what an address before an object was calculated from" do
+    saved = ->(offset : Int32, use : String) do
+      mod = program(<<-WAT)
+        (func $test (param $pointer i32) (result i32)
+          (local $before i32) (local $copy i32) (local $i i32)
+          (local.set $before (i32.add (local.get $pointer) (i32.const #{offset})))
+          (local.set $i (i32.const 8))
+          (local.set $copy (local.get $before))
+          (loop $again
+            (call $switch)
+            (br_if $again (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 8))) (i32.const 32))))
+          #{use})
+        WAT
+      Awsm::Bindgen::Interruption.apply(mod)
+      instance = Awsm::Runtime::ModuleInstance.new(Awsm::Runtime::Store.new, mod, Awsm::Runtime::Linker.new.tap(&.define("env", "log", ->(value : Int32) { nil })))
+      instance.call("run", [Awsm::Value.i32(0x4320)])
+      memory = instance.export?("memory").as(Awsm::Runtime::Memory)
+      (0...16).map { |i| memory.read(Int32, 1024 + i * 4) }
+    end
+    load = "(i32.load (i32.add (local.get $copy) (local.get $i)))"
+    saved.call(-8, load).should contain 0x4320
+    saved.call(-8, load).should contain 0x4318
+    # Those cannot be addresses, or are not before the object.
+    saved.call(-8, "(i32.mul (local.get $copy) (local.get $i))").should_not contain 0x4320
+    saved.call(8, load).should_not contain 0x4320
+  end
+
+  it "saves what operands were calculated from" do
+    mod = program(<<-WAT)
+      (func $test (param $pointer i32) (result i32)
+        (i32.load (i32.add (i32.add (local.get $pointer) (i32.const -4)) (call $double (i32.const 4)))))
+      WAT
+    Awsm::Bindgen::Interruption.apply(mod)
+    instance = Awsm::Runtime::ModuleInstance.new(Awsm::Runtime::Store.new, mod, Awsm::Runtime::Linker.new.tap(&.define("env", "log", ->(value : Int32) { nil })))
+    instance.call("run", [Awsm::Value.i32(0x4320)])
+    memory = instance.export?("memory").as(Awsm::Runtime::Memory)
+    (0...16).map { |i| memory.read(Int32, 1024 + i * 4) }.should contain 0x4320
+  end
+
+  it "does not accept programs that are not valid" do
+    ["(module (func (export \"f\") (result i32) (i64.const 1)))", "(module (func (export \"f\") (drop)))"].each do |text|
+      expect_raises(Awsm::Bindgen::BuildError, "the program is not valid") { Awsm::Bindgen::Interruption.apply(Awsm::Text::Parser.parse(text)) }
+    end
+    mod = program("(func $test (param i32) (result i32) (call $switch) (local.get 0)) (func (export \"f\") (result i32) (i64.const 1))")
+    expect_raises(Awsm::Bindgen::BuildError, "the program is not valid") { Awsm::Bindgen::Interruption.apply(mod) }
+  end
+
   it "does not touch programs without the runtime" do
     mod = Awsm::Text::Parser.parse(%[(module (func (export "f") (if (i32.const 0) (then))))])
     Awsm::Bindgen::Interruption.apply(mod)

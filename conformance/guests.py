@@ -9,6 +9,8 @@
 - `boss` calls functions of `worker`, several at once, which use fibers, exceptions,
   and a lot of memory. `late` and `impatient`, in WAT, read arguments late and cancel
   calls. The composed component runs in both, too.
+- `memory` reads objects that only unusual addresses refer to while garbage is collected,
+  and needs more memory than there is unless that happens. It runs in wasmtime.
 
 Every component has to be valid for `wasm-tools`. This is done with and without
 optimizations. Any failure fails the run. Needs crystal and `wasm-tools` on PATH (or WASM_TOOLS); everything else is fetched.
@@ -36,6 +38,9 @@ FEATURES = ["async", "map", "error-context", "fixed-length-lists", "accessors"]
 # What `driver` and `boss` return: the number of their checks and no failures.
 CHECKS = 39
 CREW_CHECKS = 20
+# How many bytes `memory` gets, and what it prints.
+MEMORY = 80_000_000
+MEMORY_OUTPUT = "wrong: 0\nkept: 30688890, 909090\n"
 # Programs that this needs.
 SOURCES = {"bindgen": "../src/main.cr", "compose": "compose.cr", "guests_spec": "guests_spec.cr"}
 MODES = {"debug": [], "release": ["--release"]}
@@ -91,15 +96,15 @@ def main():
         toolchain = Toolchain(work, bindgen, environment)
         os.makedirs(os.path.join(output, "generated"))
         list(map(generate, WORLDS.items()))
-        for world in WORLDS:
+        for world in [*WORLDS, "memory"]:
             shutil.copy(os.path.join(HERE, "guests", f"{world}.cr"), output)
         for name in WRITTEN:
             run([tools, "parse", os.path.join(HERE, "guests", f"{name}.wat"), "-o", os.path.join(output, f"{name}.wasm")])
         for mode in modes:
             os.makedirs(os.path.join(output, mode))
-        list(pool.map(build, itertools.product(WORLDS, modes)))
+        list(pool.map(build, itertools.product([*WORLDS, "memory"], modes)))
         compose, specs = programs["compose"].result(), programs["guests_spec"].result()
-    print(f"built {len(WORLDS) * len(modes)} components ({time.time() - start:.0f} s)", flush=True)
+    print(f"built {(len(WORLDS) + 1) * len(modes)} components ({time.time() - start:.0f} s)", flush=True)
 
     failures = []
     engine = [wasmtime(work), "run", "-W", ",".join(f"component-model-{name}" for name in FEATURES), "--invoke", "check()"]
@@ -122,6 +127,11 @@ def main():
         run([compose, crew, os.path.join(directory, "boss.wasm"), *(os.path.join(output, f"{name}.wasm") for name in WRITTEN),
              *(os.path.join(directory, f"{world}.wasm") for world in ("worker", "environment", "implementer"))])
         check(f"{mode}: fibers", crew, CREW_CHECKS)
+        limited = [wasmtime(work), "run", "-W", f"exceptions,max-memory-size={MEMORY}", os.path.join(directory, "memory.wasm")]
+        result = subprocess.run(limited, capture_output=True, text=True, timeout=120)
+        print(f"wasmtime, {mode}: memory: {' '.join(result.stdout.split())}")
+        if result.returncode != 0 or result.stdout != MEMORY_OUTPUT:
+            failures.append(f"wasmtime, {mode}: memory: {result.stdout}{result.stderr[-3000:]}")
         result = subprocess.run([specs], capture_output=True, text=True, timeout=120, env={**os.environ, "AWSM_GUESTS": directory, "CHECKS": str(CHECKS), "CREW_CHECKS": str(CREW_CHECKS)})
         summary = re.search(r"\d+ examples, .*", result.stdout)
         print(f"awsm, {mode}: {summary and summary[0]}")

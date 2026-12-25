@@ -37,6 +37,12 @@ class Writer
   # Whether functions must not call those in the table.
   @leaves = false
 
+  # A variable that is needed if there is an exception.
+  @kept : Int32?
+
+  # Whether nothing can be interrupted here. Such loops become functions of their own.
+  @plain = false
+
   def initialize(seed : Int32)
     @random = Random.new(seed)
     @output = IO::Memory.new
@@ -119,6 +125,8 @@ class Writer
     @output << "(func #{name} #{params.map { |type| "(param #{type})" }.join(' ')} #{result ? "(result #{result})" : ""}\n"
     @output << "(local #{@locals[params.size..].join(' ')})\n(call $burn)\n"
     @output << "(call $switch)\n" if final
+    # Loops are only moved if there is one like this, or if they have others in them.
+    @output << "(loop (call $switch) (br_if 0 (i32.const 0)))\n" if @random.rand(2) == 0
     sequence(3, @random.rand(2..5))
     # Every variable counts.
     @locals.each_with_index { |type, i| @output << log(type, "(local.get #{i})") << '\n' } if @random.rand(2) == 0
@@ -149,6 +157,7 @@ class Writer
   private def statement(depth : Int32) : Nil
     @budget -= 1
     choice = depth == 0 || @budget < 0 ? @random.rand(8) : @random.rand(18)
+    return plain_statement(depth, choice) if @plain
     case choice
     when 0, 1 then set
     when 2    then @output << "(call $switch)\n"
@@ -168,8 +177,36 @@ class Writer
     end
   end
 
+  private def plain_statement(depth : Int32, choice : Int32) : Nil
+    case choice
+    when 0..3
+      set
+    when 4
+      type = TYPES.sample(@random)
+      @output << log(type, expression(type, 2)) << '\n'
+    when 5, 6   then branch
+    when 7      then repeat
+    when 8..10  then loop_(depth)
+    when 11, 12 then table(depth)
+    when 13, 14 then raising(depth)
+    when 15     then deep(depth)
+    else             block(depth)
+    end
+  end
+
+  # Starts another round of any loop around.
+  private def repeat : Nil
+    labels = @labels.select(&.type)
+    @output << again(labels.sample(@random).name) unless labels.empty?
+  end
+
+  private def again(label : String) : String
+    "(global.set $fuel (i32.sub (global.get $fuel) (i32.const 1)))\n" \
+    "(br_if #{label} (i32.and (i32.gt_s (global.get $fuel) (i32.const 1300)) #{condition}))\n"
+  end
+
   private def set : Nil
-    index = @random.rand(@locals.size)
+    index = (@kept if @random.rand(4) == 0) || @random.rand(@locals.size)
     @output << "(local.set #{index} #{expression(@locals[index], 3)})\n"
   end
 
@@ -197,14 +234,22 @@ class Writer
   end
 
   private def loop_(depth : Int32) : Nil
-    again = name("l")
-    @output << "(loop #{again}\n"
+    label = name("l")
+    plain = @plain
+    @plain ||= @random.rand(2) == 0
+    @output << "(loop #{label}\n"
     @output << "(call $burn)\n" if @random.rand(2) == 0
-    @labels << Label.new(again, "loop")
+    @labels << Label.new(label, "loop")
     sequence(depth - 1, @random.rand(1..4))
     @labels.pop
-    @output << "(global.set $fuel (i32.sub (global.get $fuel) (i32.const 1)))\n"
-    @output << "(br_if #{again} (i32.and (i32.gt_s (global.get $fuel) (i32.const 1300)) #{condition})))\n"
+    @output << again(label)
+    # Many loops of LLVM are only left by branches.
+    exits = @labels.select(&.type.nil?)
+    if @random.rand(2) == 0 && !exits.empty?
+      @output << "(br_if #{exits.sample(@random).name} #{condition})\n(br #{exits.sample(@random).name})\n"
+    end
+    @output << ")\n"
+    @plain = plain
   end
 
   private def block(depth : Int32) : Nil
@@ -251,10 +296,12 @@ class Writer
     caught, done = name("h"), name("d")
     all = @random.rand(3) == 0
     kept = @random.rand(@locals.size)
+    before, @kept = @kept, kept
     @output << "(local.set #{kept} #{expression(@locals[kept], 1)})\n"
     @output << "(block #{done}\n(block #{caught} #{all ? "" : "(result i32)"}\n(try_table #{all ? "(catch_all #{caught})" : "(catch $e #{caught})"}\n"
     sequence(depth - 1, @random.rand(1..4))
     raising(depth) if @random.rand(2) == 0
+    @kept = before
     @output << ")\n(br #{done}))\n"
     @output << "(call $log)\n" unless all
     @output << log(@locals[kept], "(local.get #{kept})") << '\n'
@@ -272,12 +319,13 @@ class Writer
       indices.empty? ? constant(type) : "(local.get #{indices.sample(@random)})"
     when 2 then constant(type)
     when 3
+      return constant(type) if @plain
       functions = @functions.select { |function| function.result == type }
       return constant(type) if functions.empty?
       function = functions.sample(@random)
       "(call #{function.name} #{function.params.map { |param| expression(param, depth - 1) }.join(' ')})"
     when 4
-      return constant(type) if @leaves || !RESULTS.includes?(type)
+      return constant(type) if @plain || @leaves || !RESULTS.includes?(type)
       # Only functions that exist are called, and the number may be wrong.
       number = @random.rand(100) == 0 ? "(i32.const #{@random.rand(7)})" : @random.rand(2) == 0 ? "(i32.const #{TYPES.index!(type)})" : "(i32.add (i32.eq #{expression("i32", 0)} (i32.const 1234)) (i32.const #{TYPES.index!(type)}))"
       "(call_indirect (type $#{type}) #{expression("i32", depth - 1)} #{expression(type, depth - 1)} #{number})"
@@ -337,6 +385,15 @@ def outcome(mod : Awsm::AST::Module, argument : Int32) : Outcome
   Outcome.new(result, error, log, value.call("interruptions"), result.nil? || value.call("state") == 0 && value.call("frames") == 1024)
 end
 
+# How many functions a program needs if it is not interruptible. Otherwise, there are
+# up to two of the runtime more, and one for each loop that was moved.
+def used_functions(mod : Awsm::AST::Module) : Int32
+  mod.exports.reject! &.name.starts_with?("__")
+  Awsm::Opt::DeadCodeEliminationPass.new.run(mod)
+  # Those without code only say something to the compiler.
+  mod.functions.count { |function| !function.body.empty? }
+end
+
 seed = 1
 count = 1000
 show = false
@@ -349,12 +406,14 @@ abort Writer.new(seed).write if show
 
 failures = 0
 trapped = 0
+moved = 0
 interruptions = 0_i64
 (seed...seed + count).each do |number|
   text = Writer.new(number).write
   original = Awsm::Text::Parser.parse(text)
   changed = Awsm::Text::Parser.parse(text)
   Awsm::Bindgen::Interruption.apply(changed)
+  moved += Math.max(changed.functions.size - used_functions(Awsm::Text::Parser.parse(text)) - 2, 0)
   changed = Awsm::Binary::Parser.parse(Awsm::Binary::Encoder.encode(changed))
   {0, 1, 6}.each do |argument|
     expected, actual = outcome(original, argument), outcome(changed, argument)
@@ -368,5 +427,5 @@ rescue error
   failures += 1
   puts "program #{number}: #{error.class}: #{error.message}"
 end
-puts "#{count} programs, #{interruptions} interruptions, #{trapped} runs that trap, #{failures} failures"
-exit 1 if failures > 0 || interruptions == 0
+puts "#{count} programs, #{interruptions} interruptions, at least #{moved} loops moved, #{trapped} runs that trap, #{failures} failures"
+exit 1 if failures > 0 || interruptions == 0 || moved == 0

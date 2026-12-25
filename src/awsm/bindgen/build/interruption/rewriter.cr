@@ -32,7 +32,8 @@ module Awsm::Bindgen
     #
     # Variables are only saved after calls, and restored before them, if they are needed
     # then. Otherwise they would be in use, and occupy registers, in code that has
-    # nothing to do with them.
+    # nothing to do with them. For the garbage collector, what they may have been
+    # calculated from is saved, too (see `Origins`).
     #
     # Blocks and loops with calls are jumped to in the same way, and jump on inside.
     # In what the function normally does, it only gets to read the state at its
@@ -52,7 +53,7 @@ module Awsm::Bindgen
       private MAX_EXITS = 100
 
       # A call or block, with its operands before it.
-      private record Place, operands : Array(Type), numbers : Range(Int32, Int32), kind : Program::Kind?
+      private record Place, operands : Array(Type), numbers : Range(Int32, Int32), kind : Program::Kind?, distances : Array(Set(Int32)) = [] of Set(Int32)
 
       # A block of the new code that can be jumped to the end of.
       private class Label
@@ -100,6 +101,8 @@ module Awsm::Bindgen
         # everything.
         @slots = {} of UInt32 => Int32
         @size = 4
+        # From variables to where the objects may be that they have addresses of.
+        @distances = {} of UInt32 => Set(Int32)
         # The variables that are needed after a call, by its number.
         @live = {} of Int32 => Set(UInt32)
         # By the number of the call.
@@ -188,29 +191,33 @@ module Awsm::Bindgen
         validator = Validation::ExpressionValidator.new(@context, @locals, @params.size)
         indices = {} of UInt64 => Int32
         @flow.calls.each_with_index { |call, i| indices[call.object_id] = i if @calls.includes?(i) }
+        heights = [] of Int32
         validator.validate(@function.body, @results) do |instruction|
+          heights << validator.operands.size
           if indices.has_key?(instruction.object_id) || instruction.is_a?(AST::BlockInstruction | AST::TryTableInstruction)
             operands[instruction.object_id] = validator.operands
           end
         end
-        find_places(@function.body, 1, indices, operands)
+        origins = Origins.new(@context, @module.types, @function.body, heights, operands.keys.to_set)
+        @locals.each_index { |i| @distances[i.to_u32] = origins.distances(i.to_u32) if @locals[i].i32? }
+        find_places(@function.body, 1, indices, operands, origins)
       end
 
       # Returns the next number.
-      private def find_places(body : Expression, number : Int32, indices : Hash(UInt64, Int32), operands : Hash(UInt64, Array(Type))) : Int32
+      private def find_places(body : Expression, number : Int32, indices : Hash(UInt64, Int32), operands : Hash(UInt64, Array(Type)), origins : Origins) : Int32
         body.each do |instruction|
           first = number
           kind = nil
           case instruction
           when AST::BlockInstruction, AST::TryTableInstruction
-            number = find_places(instruction.body, number, indices, operands)
+            number = find_places(instruction.body, number, indices, operands, origins)
             raise BuildError.new("the program has a block with parameters, which is not supported") if number > first && instruction.block_type.kind.type_index?
           else
             next unless indices.has_key?(instruction.object_id)
             number += 1
             kind = @program.leaf(instruction.func_idx) if instruction.is_a?(AST::CallInstruction)
           end
-          @places[instruction.object_id] = Place.new(operands[instruction.object_id], first...number, kind) if number > first
+          @places[instruction.object_id] = Place.new(operands[instruction.object_id], first...number, kind, origins.operands(instruction)) if number > first
         end
         number
       end
@@ -303,6 +310,9 @@ module Awsm::Bindgen
           instruction = body[landing.place.kind ? position : landing_index(body, landing)]
           values = landing.operands.reverse.map { |type| temporary(type) }.reverse!
           values.reverse_each { |local| output << local(Op::LocalSet, local) }
+          values.each_with_index do |local, k|
+            (@distances[local] ||= Set(Int32).new).concat(landing.place.distances[k]) if landing.operands[k].i32?
+          end
           needed = keep(instruction, landing, values)
           if landing.place.kind
             output << i32(LEAVING) << global(Op::GlobalSet, @globals.state)
@@ -529,6 +539,18 @@ module Awsm::Bindgen
 
       # Saves the number of the call, and keeps what has been saved.
       private def finish(output : Expression) : Nil
+        # This is only for the garbage collector. Few variables have such addresses, so it
+        # does not matter if they are not needed any more, and there is only one place.
+        saved = Set(UInt32).new
+        @exits.each_value { |exit| saved.concat(exit.saved) }
+        @distances.each do |local, distances|
+          next unless saved.includes?(local)
+          distances.each do |distance|
+            output << local(Op::LocalGet, @frame) << local(Op::LocalGet, local) << i32(distance) << simple(Op::I32Add)
+            output << access(Type::I32, @size, store: true)
+            @size += 4
+          end
+        end
         output << local(Op::LocalGet, @frame) << local(Op::LocalGet, @call_number) << access(Type::I32, 0, store: true)
         output << local(Op::LocalGet, @frame) << i32(@size) << simple(Op::I32Add) << global(Op::GlobalSet, @globals.frames)
         # They must not have got to the stack that is in memory.

@@ -46,10 +46,13 @@ module Awsm::Bindgen
     private alias Instruction = AST::Instruction
     private alias Op = AST::Opcode
 
-    # Changes a module, unless it does not have the runtime.
+    # Changes a module, unless it does not have the runtime. Raises `BuildError` if the
+    # result is not valid, so that this does not depend on who uses the module.
     def self.apply(module mod : AST::Module) : Nil
-      return unless mod.exports.any?(&.name.== RUNTIME)
-      new(mod).apply
+      new(mod).apply if mod.exports.any?(&.name.== RUNTIME)
+      Validation::Validator.validate(mod)
+    rescue error : Error::ValidationError
+      raise BuildError.new("the program is not valid: #{error.message}")
     end
 
     @globals : Globals
