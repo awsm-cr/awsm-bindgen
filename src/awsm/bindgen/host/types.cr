@@ -1,0 +1,122 @@
+module Awsm::Bindgen
+  # :nodoc:
+  # Types as a host uses them, with conversions from and to values of the runtime.
+  class HostTypes < Types
+    private alias Primitive = Component::AST::Primitive
+
+    # `context` is an expression for the `Bindings::Context` at the place.
+    def initialize(plan : Plan, unit : Unit, scope : Scope, @context : String = "context")
+      super(plan, unit, scope)
+    end
+
+    # The same place, for types that are written in another unit.
+    private def within(unit : Unit) : HostTypes
+      unit == @unit ? self : HostTypes.new(@plan, unit, @scope, @context)
+    end
+
+    # A name from the component runtime.
+    def runtime(name : String) : String
+      external("Awsm::Component::#{name}")
+    end
+
+    def error_context : String
+      runtime("ErrorContext")
+    end
+
+    # Converts the runtime's value to the Crystal type. `depth` makes variables of
+    # nested blocks differ.
+    def lift(type : WIT::Type, value : String, depth : Int32 = 1) : String
+      item = "_v#{depth}"
+      case type
+      in Primitive    then "#{value}.as(#{primitive(type)})"
+      in WIT::TypeDef then lift_named(type, value, depth)
+      in WIT::ListType
+        return "#{value}.as(#{external("Bytes")})" if bytes?(type)
+        "#{codec("list")}(#{value}, #{crystal(type)}) { |#{item}| #{lift(type.element, item, depth + 1)} }"
+      in WIT::MapType
+        "#{codec("map")}(#{value}, #{crystal(type)}) { |_k#{depth}, #{item}| {#{lift(type.key, "_k#{depth}")}, #{lift(type.value, item, depth + 1)}} }"
+      in WIT::OptionType
+        payload = lift(type.payload, item, depth + 1)
+        payload = "#{bindings("Some")}(#{crystal(type.payload)}).new(#{payload})" if nilable?(type.payload)
+        "#{codec("option")}(#{value}) { |#{item}| #{payload} }"
+      in WIT::ResultType
+        "#{codec("result")}(#{value}) { |_ok#{depth}, #{item}| _ok#{depth} ? #{lift_case("Ok", type.ok, item, depth)} : #{lift_case("Err", type.error, item, depth)} }"
+      in WIT::TupleType
+        items = type.types.map_with_index { |part, i| lift(part, "#{item}[#{i}]", depth + 1) }
+        "#{codec("fields")}(#{value}) { |#{items.empty? ? "_" : item}| #{crystal(type)}.new(#{items.join(", ")}) }"
+      in WIT::StreamType, WIT::FutureType
+        element = type.element
+        "#{crystal(type)}.lift(#{value}) { |#{element ? item : "_"}| #{element ? lift(element, item, depth + 1) : "nil"} }"
+      in WIT::OwnType    then lift_handle(type.resource, value, "take")
+      in WIT::BorrowType then lift_handle(type.resource, value, "get")
+      end
+    end
+
+    private def lift_case(name : String, type : WIT::Type?, value : String, depth : Int32) : String
+      "#{bindings(name)}(#{crystal(type)}).new(#{type ? lift(type, value, depth + 1) : "nil"})"
+    end
+
+    private def lift_named(type : WIT::TypeDef, value : String, depth : Int32) : String
+      original, unit = @plan.original(type, @unit)
+      definition = original.definition
+      # Other names for unnamed types have no methods.
+      return within(unit).lift(definition, value, depth) if definition.is_a?(WIT::Type)
+      "#{name(type)}.lift(#{value}, #{@context})"
+    end
+
+    private def lift_handle(resource : WIT::TypeDef, value : String, method : String) : String
+      return "#{name(resource)}::TYPE.#{method}(#{value})" unless exported?(resource)
+      "#{name(resource)}.new(#{value}.as(#{runtime("Resource")}), #{@context})"
+    end
+
+    # Converts an expression of the Crystal type to the runtime's value.
+    def lower(type : WIT::Type, value : String, depth : Int32 = 1) : String
+      item = "_v#{depth}"
+      case type
+      in Primitive    then value
+      in WIT::TypeDef then lower_named(type, value, depth)
+      in WIT::ListType
+        value = "#{codec("fixed")}(#{value}, #{type.length})" if type.length
+        return value if bytes?(type)
+        "#{codec("lower_list")}(#{value}) { |#{item}| #{lower(type.element, item, depth + 1)} }"
+      in WIT::MapType
+        "#{codec("lower_map")}(#{value}) { |_k#{depth}, #{item}| {_k#{depth}, #{lower(type.value, item, depth + 1)}} }"
+      in WIT::OptionType
+        payload = nilable?(type.payload) ? "#{item}.value" : item
+        "#{codec("lower_option")}(#{value}) { |#{item}| #{lower(type.payload, payload, depth + 1)} }"
+      in WIT::ResultType
+        ok = type.ok.try { |part| lower(part, "#{item}.value", depth + 1) } || "nil"
+        error = type.error.try { |part| lower(part, "#{item}.error", depth + 1) } || "nil"
+        "#{codec("lower_result")}(#{value}) { |#{item}| #{item}.is_a?(#{bindings("Ok")}) ? #{ok} : #{error} }"
+      in WIT::TupleType
+        items = type.types.map_with_index { |part, i| lower(part, "#{item}[#{i}]", depth + 1) }
+        "#{codec("lower_tuple")}(#{value}) { |#{items.empty? ? "_" : item}| #{values(items)} }"
+      in WIT::StreamType, WIT::FutureType
+        element = type.element
+        "#{value}.lower(#{@context}) { |#{element ? item : "_"}| #{element ? lower(element, item, depth + 1) : "#{runtime("V")}.tuple"}.as(#{runtime("Value")}) }"
+      in WIT::OwnType    then lower_handle(type.resource, value, "own")
+      in WIT::BorrowType then lower_handle(type.resource, value, "borrow")
+      end
+    end
+
+    # An array of values of the runtime.
+    def values(items : Array(String)) : String
+      "[#{items.join(", ")}] of #{runtime("Value")}"
+    end
+
+    private def lower_named(type : WIT::TypeDef, value : String, depth : Int32) : String
+      original, unit = @plan.original(type, @unit)
+      definition = original.definition
+      return within(unit).lower(definition, value, depth) if definition.is_a?(WIT::Type)
+      "#{name(type)}.lower(#{value}, #{@context})"
+    end
+
+    private def lower_handle(resource : WIT::TypeDef, value : String, method : String) : String
+      exported?(resource) ? "#{value}.handle" : "#{name(resource)}::TYPE.#{method}(#{value})"
+    end
+
+    private def codec(method : String) : String
+      bindings("Codec.#{method}")
+    end
+  end
+end

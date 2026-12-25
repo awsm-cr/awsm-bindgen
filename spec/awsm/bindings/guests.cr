@@ -1,30 +1,40 @@
 require "../../spec_helper"
 
 # Bindings for the guests in `spec/guests`, which are written in Rust, and hosts
-# for them.
+# for them. `conformance/guests_spec.cr` uses the same specs for guests that are
+# written in Crystal.
 bindings "spec/guests/wit", world: "caller"
 bindings "spec/guests/wit", world: "implementer"
 
 module Guests
   include Awsm
 
-  CALLER      = Awsm::Component.load({{ read_file("#{__DIR__}/../../guests/caller.wasm") }}.to_slice)
-  IMPLEMENTER = Awsm::Component.load({{ read_file("#{__DIR__}/../../guests/implementer.wasm") }}.to_slice)
+  DIRECTORY   = ENV["AWSM_GUESTS"]? || "#{__DIR__}/../../guests"
+  CALLER      = Awsm::Component.load(File.read("#{DIRECTORY}/caller.wasm").to_slice)
+  IMPLEMENTER = Awsm::Component.load(File.read("#{DIRECTORY}/implementer.wasm").to_slice)
+
+  # Adds what the guests import apart from what the specs are about.
+  class_property environment : Component::Linker, Component::Store -> = ->(linker : Component::Linker, store : Component::Store) { }
 
   # An instance of the guest that calls the host.
   def self.caller(host : Host = Host.new) : Caller::Instance
     linker = Component::Linker.new
+    store = Component::Store.new
+    environment.call(linker, store)
     Caller.link(linker, host)
     Caller::Clock.link(linker, host)
     Caller::Test::Kinds::Values.link(linker, host)
     Caller::Test::Kinds::Objects.link(linker, host)
     Caller::Test::Kinds::Transfers.link(linker, host)
-    Caller.instantiate(Component::Store.new, linker, CALLER)
+    Caller.instantiate(store, linker, CALLER)
   end
 
   # An instance of the guest that implements everything itself.
   def self.implementer : Implementer::Instance
-    Implementer.instantiate(Component::Store.new, Component::Linker.new, IMPLEMENTER)
+    linker = Component::Linker.new
+    store = Component::Store.new
+    environment.call(linker, store)
+    Implementer.instantiate(store, linker, IMPLEMENTER)
   end
 
   # Returns what it gets, and remembers it.

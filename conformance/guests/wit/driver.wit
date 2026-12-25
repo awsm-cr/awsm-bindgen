@@ -1,0 +1,25 @@
+package test:driver;
+
+/// Something to wait for that leaves the other components alone.
+interface pause {
+  after: async func(before: future) -> future;
+}
+
+/// Tests the functions that `caller` passes on to `implementer`.
+world driver {
+  import test:kinds/passed-on@1.2.0;
+  import pause;
+  /// Returns the number of tests and what went wrong.
+  export check: async func() -> tuple<u32, list<string>>;
+}
+
+/// What `caller` needs besides `implementer`.
+world environment {
+  use test:kinds/values@1.2.0.{color};
+  record note { text: string, color: color }
+  export pause;
+  export log: func(note: note);
+  export clock: interface {
+    now: func() -> u64;
+  }
+}

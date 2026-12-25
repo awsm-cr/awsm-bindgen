@@ -3,15 +3,15 @@ module Awsm::Bindgen
   # Decides what is generated for a world, and gives everything its place.
   #
   # ```text
-  # App                         the world: its types, Host, Instance
+  # App                         the world: its types, and Host or Guest
   # App::Wasi::Io::Poll         an imported interface
   # App::Log                    one that is imported by a plain name
   # App::Exports::Wasi::Io::…   the same for exports
   # ```
   class Plan
-    # Constants of the root module, and of modules for imported interfaces.
-    private ROOT    = {"WORLD", "Host", "Instance", "Exports"}
-    private IMPORTS = {"Host"}
+    # Constants of the root module besides `Exports`, and of modules for imported
+    # and exported interfaces.
+    record Reserved, root : Array(String), imports : Array(String), exports : Array(String)
 
     getter world : WIT::World
     getter root : Scope
@@ -28,8 +28,8 @@ module Awsm::Bindgen
     # Functions that the world itself exports.
     getter functions : Array(WIT::Function)
 
-    def initialize(@world : WIT::World, module_name : String)
-      @root = Scope.new(module_name, nil, ROOT)
+    def initialize(@world : WIT::World, module_name : String, @reserved : Reserved)
+      @root = Scope.new(module_name, nil, @reserved.root + ["Exports"])
       @packages = {} of {Scope, String} => Scope
       @versions = {} of {String, String} => Set(String?)
       each_interface { |_, interface| package_versions(interface.package) << interface.package.version }
@@ -99,7 +99,7 @@ module Awsm::Bindgen
 
     private def add(interfaces, places, units : Array(Unit), exported : Bool = false) : Nil
       interfaces.zip(places) do |(key, interface), (parent, name)|
-        scope = parent.nested(name, exported ? [] of String : IMPORTS)
+        scope = parent.nested(name, exported ? @reserved.exports : @reserved.imports)
         units << Unit.new(key, interface, scope, interface.types, interface.functions.values, exported)
       end
     end

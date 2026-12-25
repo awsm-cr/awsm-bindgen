@@ -46,6 +46,14 @@ describe Awsm::Bindgen::CLI do
     end
   end
 
+  it "generates bindings for either side" do
+    with_files({"app.wit" => "package a:b; world w { export run: func(); }"}) do |directory|
+      run(directory)[1].should contain "require \"awsm-bindgen/bindings\""
+      run("-g", directory)[1].should contain "require \"awsm-bindgen/guest\""
+      run("--guest", directory)[1].should eq run("-g", directory)[1]
+    end
+  end
+
   it "reads the world of a component" do
     run("spec/guests/caller.wasm")[1].should contain "class PassedOn"
   end

@@ -7,3 +7,4 @@ shard.lock
 /spec/guests/target/
 /conformance/.work/
 shard.override.yml
+__pycache__/

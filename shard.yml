@@ -12,6 +12,14 @@ dependencies:
   awsm-wit:
     github: awsm-cr/awsm-wit
 
+development_dependencies:
+  awsm-cli:
+    github: awsm-cr/awsm-cli
+  awsm-compose:
+    github: awsm-cr/awsm-compose
+  awsm-wasi:
+    github: awsm-cr/awsm-wasi
+
 targets:
   awsm-bindgen:
     main: src/cli.cr

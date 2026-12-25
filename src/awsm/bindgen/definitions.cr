@@ -1,7 +1,7 @@
 module Awsm::Bindgen
   # :nodoc:
-  # Writes the types of a unit.
-  class Definitions
+  # Writes the types of a unit. What converts their values depends on the side.
+  abstract class Definitions
     def initialize(@plan : Plan, @unit : Unit, @output : Output)
     end
 
@@ -21,9 +21,23 @@ module Awsm::Bindgen
       end
     end
 
-    private def types(scope : Scope) : Types
-      Types.new(@plan, @unit, scope)
-    end
+    protected abstract def types(scope : Scope) : Types
+
+    # Writes the methods that convert a record. Fields come with their names in
+    # Crystal.
+    protected abstract def convert_record(scope : Scope, fields : Array({String, WIT::Field})) : Nil
+
+    # Writes the methods that convert a variant.
+    protected abstract def convert_variant(scope : Scope, cases : Array({Scope, WIT::Case})) : Nil
+
+    # Writes the methods that convert an enum or flags.
+    protected abstract def convert_labels(scope : Scope, type : WIT::TypeDef, count : Int32) : Nil
+
+    # Writes constants that a record, enum or flags need, if any.
+    protected abstract def write_names(scope : Scope, type : WIT::TypeDef) : Nil
+
+    # What is reserved in variants besides methods of all objects.
+    protected abstract def variant_methods : Array(String)
 
     private def write_alias(type, definition : WIT::Type) : Nil
       @output.docs(type.metadata)
@@ -38,22 +52,14 @@ module Awsm::Bindgen
       fields = record.fields.map { |field| {names.allocate(Names.method(field.name)), field} }
       @output.docs(type.metadata)
       @output.definition("struct #{scope.name}") do
-        @output.line("private FIELDS = #{strings(record.fields.map(&.name))}")
-        @output.gap
+        write_names(scope, type)
         fields.each do |name, field|
           @output.docs(field.docs)
           @output.line("getter #{name} : #{types.crystal(field.type)}")
         end
         @output.gap
         @output.definition("def initialize(#{fields.join(", ") { |name, field| "@#{name} : #{types.crystal(field.type)}" }})") { }
-        lift(types, "self") do
-          items = record.fields.map_with_index { |field, i| types.lift(field.type, "_fields[#{i}]") }
-          @output.line("#{types.bindings("Codec.fields")}(value) { |_fields| new(#{items.join(", ")}) }")
-        end
-        lower(types, "self") do
-          items = fields.map { |name, field| types.lower(field.type, "value.#{name}") }
-          @output.line("#{types.runtime("Values::Record")}.new(FIELDS, #{types.values(items)})")
-        end
+        convert_record(scope, fields)
       end
     end
 
@@ -73,8 +79,7 @@ module Awsm::Bindgen
         @output.gap
         @output.definition("def initialize(@kind : Kind)") { }
         write_factories(types, cases)
-        lift(types, "self") { lift_variant(types, cases) }
-        lower(types, "self") { lower_variant(types, cases) }
+        convert_variant(scope, cases)
       end
     end
 
@@ -91,7 +96,7 @@ module Awsm::Bindgen
 
     # Writes a method for each case that makes a value of the variant.
     private def write_factories(types : Types, cases : Array({Scope, WIT::Case})) : Nil
-      names = Names.new(Names::METHODS + %w(lift lower name new))
+      names = Names.new(Names::METHODS + variant_methods + %w(name new))
       cases.each do |scope, item|
         name = names.allocate(Names.method(item.name))
         if type = item.type
@@ -102,44 +107,18 @@ module Awsm::Bindgen
       end
     end
 
-    private def lift_variant(types : Types, cases : Array({Scope, WIT::Case})) : Nil
-      @output.line("variant = value.as(#{types.runtime("Values::Variant")})")
-      @output.line("payload = variant.payload") if cases.any?(&.[1].type)
-      @output.line("case variant.name")
-      rows = cases.map do |scope, item|
-        payload = item.type.try { |type| "(#{types.lift(type, "payload")})" }
-        {"when #{item.name.inspect}", "then new(#{scope.name}.new#{payload})"}
-      end
-      rows << {"else", "     raise #{types.runtime("ValueError")}.new(\"unknown case \#{variant.name}\")"}
-      @output.table(rows)
-      @output.line("end")
-    end
-
-    private def lower_variant(types : Types, cases : Array({Scope, WIT::Case})) : Nil
-      @output.line("case kind = value.kind")
-      @output.table(cases.map do |scope, item|
-        payload = item.type.try { |type| ", #{types.lower(type, "kind.value")}" }
-        {"in #{scope.name}", "then #{types.runtime("Values::Variant")}.new(#{item.name.inspect}#{payload})"}
-      end)
-      @output.line("end")
-    end
-
     private def write_enum(type, labels : Array(WIT::Label)) : Nil
-      write_labels(type, labels, "enum") { "" }
+      write_labels(type, labels) { "" }
     end
 
     private def write_flags(type, labels : Array(WIT::Label)) : Nil
-      write_labels(type, labels, "flags") { |index| (1_u32 << index).to_s }
+      write_labels(type, labels) { |index| (1_u32 << index).to_s }
     end
 
-    # The labels are a constant next to the type, since constants of an enum are
-    # its members.
-    private def write_labels(type, labels : Array(WIT::Label), codec : String, & : Int32 -> String) : Nil
+    private def write_labels(type, labels : Array(WIT::Label), & : Int32 -> String) : Nil
       scope = @unit.scope(type)
       types = types(scope)
-      constant = "#{Names.method(scope.name.underscore).upcase}_LABELS"
-      @output.line("private #{constant} = #{strings(labels.map(&.name))}")
-      @output.gap
+      write_names(scope, type)
       @output.docs(type.metadata)
       flags = " : #{types.external("UInt32")}" if type.definition.is_a?(WIT::FlagsType)
       @output.line("@[Flags]") if flags
@@ -148,8 +127,7 @@ module Awsm::Bindgen
           .slice_when { |_, (label, _, _)| !label.docs.nil? }
           .each { |group| write_members(group) }
         @output.gap
-        lift(types, "self") { @output.line("#{types.bindings("Codec.#{codec}")}(value, self, #{constant})") }
-        lower(types, "self") { @output.line("#{types.bindings("Codec.lower_#{codec}")}(value, #{constant})") }
+        convert_labels(scope, type, labels.size)
       end
     end
 
@@ -158,20 +136,6 @@ module Awsm::Bindgen
       @output.docs(members[0][0].docs)
       width = members.max_of(&.[2].size)
       @output.table(members.map { |_, name, value| {name, value.empty? ? "" : "= #{value.rjust(width)}"} })
-    end
-
-    private def lift(types : Types, result : String, & : ->) : Nil
-      @output.line("# :nodoc:")
-      @output.definition("def self.lift(value : #{types.runtime("Value")}?, context : #{types.bindings("Context")}) : #{result}") { yield }
-    end
-
-    private def lower(types : Types, type : String, & : ->) : Nil
-      @output.line("# :nodoc:")
-      @output.definition("def self.lower(value : #{type}, context : #{types.bindings("Context")}) : #{types.runtime("Value")}") { yield }
-    end
-
-    private def strings(items : Array(String)) : String
-      "[#{items.join(", ", &.inspect)}]"
     end
   end
 end

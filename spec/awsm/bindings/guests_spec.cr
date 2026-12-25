@@ -135,6 +135,7 @@ describe "imports" do
     Caller::Test::Kinds::Objects.link(linker) { host }
     Caller::Test::Kinds::Transfers.link(linker) { host }
     store = Awsm::Component::Store.new
+    Guests.environment.call(linker, store)
     Caller.instantiate(store, linker, Guests::CALLER).run(Caller::Note.new("", Caller::Color::Red))
     hosts.should eq [store]
   end

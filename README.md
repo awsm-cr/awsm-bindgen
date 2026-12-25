@@ -2,9 +2,10 @@
 
 [![CI](https://github.com/awsm-cr/awsm-bindgen/actions/workflows/ci.yml/badge.svg)](https://github.com/awsm-cr/awsm-bindgen/actions/workflows/ci.yml)
 
-Generates typed Crystal code for programs that run WebAssembly components with [`awsm-component-runtime`](https://github.com/awsm-cr/awsm-component-runtime). From a [WIT](https://github.com/awsm-cr/awsm-wit) world, it makes modules to implement what components import, and classes to call what they export.
+Generates typed Crystal code from a [WIT](https://github.com/awsm-cr/awsm-wit) world, for either side of it:
 
-Bindings are for hosts only. Components themselves cannot be written in Crystal yet.
+- Programs that run WebAssembly components with [`awsm-component-runtime`](https://github.com/awsm-cr/awsm-component-runtime) get modules to implement what a component imports, and classes to call what it exports.
+- [Components written in Crystal](#components-in-crystal) get functions to call what they import, and modules to implement what they export. This works with limits, which come from Crystal's support for WebAssembly.
 
 ```yaml
 dependencies:
@@ -39,9 +40,12 @@ Generate the bindings with `shards build awsm-bindgen && bin/awsm-bindgen wit -o
 {{ run("awsm-bindgen/cli", "wit") }}
 ```
 
-Then implement the imports and call the exports:
+Then implement the imports and call the exports, for example in `src/host.cr`:
 
 ```crystal
+require "awsm-wasi"
+require "./app"
+
 alias Files = App::Example::App::Files
 
 class HostFile
@@ -69,9 +73,14 @@ linker = Awsm::Component::Linker.new
 App.link(linker)
 Files.link(linker, Host.new)
 
+# Most components use WASI, whatever their world says.
+store = Awsm::Component::Store.new
+Awsm::WASI::Preview2.link(linker)
+store.attach(Awsm::WASI::Host.new(Awsm::WASI::Config.new))
+
 component = Awsm::Component.load(File.read("app.wasm").to_slice)
-app = App.instantiate(Awsm::Component::Store.new, linker, component)
-app.count_lines("README.md") # => Awsm::Bindings::Ok(UInt32)(@value=137)
+app = App.instantiate(store, linker, component)
+p app.count_lines("README.md") # => Awsm::Bindings::Ok(UInt32)(@value=137)
 ```
 
 ## What is generated
@@ -106,12 +115,86 @@ One module, named after the world or by `--module`:
 
 Functions to implement need the same parameter and return types as in the generated module. Constructors are named `new_file`, static functions `file_open`, and functions that set a property `set_size`. The host's `async` functions run on fibers of their own, so other calls proceed while they wait. Calls of a component's functions block the calling fiber only.
 
+## Components in Crystal
+
+A component for the same world, `src/lines.cr`:
+
+```crystal
+require "./bindings"
+
+alias Files = App::Example::App::Files
+
+class Lines
+  include Awsm::Bindings
+  include App::Guest
+
+  def count_lines(path : String) : Ok(UInt32) | Err(String)
+    case result = Files.open(path)
+    in Err(Files::Problem)
+      Err.new("cannot open #{path}")
+    in Ok(Files::File)
+      file = result.value
+      count = file.read.count('\n'.ord)
+      file.drop
+      Ok.new(count.to_u32)
+    end
+  end
+end
+
+App.implement(Lines.new)
+```
+
+To compile it, Crystal needs `wasm-ld` from LLVM (package `lld`), a C library and compiler builtins for WebAssembly, and an adapter for the version of WASI that Crystal uses:
+
+```bash
+curl -L https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-35/wasi-sysroot-35.0%2Bm.tar.gz | tar xz
+curl -L https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-35/libclang_rt-35.0%2Bm.tar.gz | tar xz
+curl -LO https://github.com/bytecodealliance/wasmtime/releases/download/v52.0.1/wasi_snapshot_preview1.reactor.wasm
+```
+
+[`awsm`](https://github.com/awsm-cr/awsm-cli) then makes a component of the module. `wasm-tools component new` cannot do that, since the names of functions in the module differ from what it expects.
+
+```bash
+awsm-bindgen --guest wit -o src/bindings.cr
+crystal build src/lines.cr -o app.core.wasm --target wasm32-unknown-wasi -Dwithout_mt --release \
+  --link-flags "-L$PWD/wasi-sysroot-35.0+m/lib/wasm32-wasip1 $PWD/libclang_rt-35.0+m/wasm32-unknown-wasip1/libclang_rt.builtins.a -z stack-size=1048576 --stack-first"
+awsm component-new app.core.wasm --adapt=wasi_snapshot_preview1.reactor.wasm -o app.wasm
+```
+
+### What is generated for components
+
+| | |
+| --- | --- |
+| `App::Example::App::Files` | an imported interface: its types and functions, and a class for each resource |
+| `App.…` | functions that the world imports directly |
+| `App::Exports::…::Guest` | the functions of an exported interface, to include in a class. Pass an instance to `App::Exports::….implement` at the top level of the program |
+| `App::Guest`, `App.implement` | the same for functions that the world exports directly |
+
+Types and names are the same as for hosts, except:
+
+- Call `drop` on a resource that is imported, unless it was passed on. Nothing else does.
+- A resource that is exported is a module to include in a class. Its `drop` is called when the last handle is dropped.
+- Always read a `Stream` or `Future` to its end, `close` it, or pass it on. To make one, give a block that returns the next elements each time it is called. `Awsm::Bindings::ErrorContext` has to be dropped, too.
+- `async` functions are called like others, and return when the result is there.
+
+### Limits
+
+Crystal's support for WebAssembly is incomplete, so for now:
+
+- **Memory is never freed**, apart from that for passing values, as there is no garbage collector. Use an instance for a limited number of calls.
+- **Exceptions end the instance.** `raise` prints the message and traps, and `rescue` and `ensure` do nothing. Return an `Err` instead.
+- There are no fibers, hence no `spawn`, `sleep` or `Channel`. While a function waits, other calls of the component wait as well. Streams and futures that a component provides continue whenever it waits for something, and after `async` functions have returned.
+- Functions that are not `async` in WIT cannot wait. If one calls an `async` import that does not return at once, the instance traps. Streams and futures that it returns only continue during the next call of an `async` function.
+- A component cannot lend out its own resources, which would need a `borrow` in what it returns or passes to an import. This raises.
+- `Regex` needs a build of PCRE2 for WebAssembly.
+
 ## Command
 
 ```text
 awsm-bindgen [options] PATH
 
 -w, --world=WORLD      The world, unless there is only one
+-g, --guest            Generate bindings for a component, instead of a host
 -m, --module=NAME      The Crystal module, instead of one named after the world
 -o, --output=FILE      Write to the file instead of standard output
 -d, --dependency=PATH  Another WIT package that PATH refers to
@@ -122,7 +205,9 @@ awsm-bindgen [options] PATH
 
 ## Conformance
 
-On every push, bindings are generated for the packages that wit-bindgen is tested with and for WASI 0.2 and 0.3, compiled, and linked with components for these worlds. Components written in Rust pass values of every type in both directions. See [`conformance/`](conformance/README.md).
+On every push, bindings are generated for the packages that wit-bindgen is tested with and for WASI 0.2 and 0.3, compiled, and linked with components for these worlds. Components written in Rust pass values of every type in both directions.
+
+Bindings for components are generated for the same packages, and each is compiled to a valid component. Components written in Crystal have to pass the same specs as those in Rust, and exchange values of every type with those and with each other, in wasmtime and in awsm. The example above is compiled and run. See [`conformance/`](conformance/README.md).
 
 ## Development
 

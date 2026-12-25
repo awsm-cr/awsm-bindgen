@@ -1,0 +1,92 @@
+module Awsm::Bindings
+  # A resource that the component imports. The generated subclasses have its
+  # methods.
+  #
+  # A handle belongs to the component, which has to `#drop` it or pass it on: no
+  # garbage collector does that. Only arguments that WIT declares as `borrow` are
+  # dropped when the exported function returns.
+  abstract class ImportedResource
+    # :nodoc:
+    def initialize(@handle : Int32)
+    end
+
+    # Whether the handle was neither dropped nor given away.
+    def live? : Bool
+      @handle != 0
+    end
+
+    # The number by which the component model knows the resource. Raises after the
+    # resource was dropped or given away, as all methods do.
+    def handle : Int32
+      return @handle if live?
+      raise "the handle to a #{self.class} was dropped or given away"
+    end
+
+    # :nodoc:
+    # Gives the handle away.
+    def release : Int32
+      handle = self.handle
+      @handle = 0
+      handle
+    end
+
+    # Destroys the resource, or ends the use of a borrowed one.
+    def drop : Nil
+      drop_handle(release)
+    end
+
+    protected abstract def drop_handle(handle : Int32) : Nil
+  end
+
+  # :nodoc:
+  # A resource that the component implements by objects of type `T`.
+  class ExportedResource(T)
+    # What the component model stores for a resource. Since there is no garbage
+    # collector, objects stay where they are.
+    private class Entry(T)
+      getter object : T
+
+      # Whether the component got the resource back, so that it is not destroyed
+      # along with the handle.
+      property? taken = false
+
+      def initialize(@object : T)
+      end
+    end
+
+    # These are the builtins for the resource.
+    def initialize(@new : Int32 -> Int32, @representation : Int32 -> Int32, @drop : Int32 -> Nil)
+    end
+
+    # Makes a handle for the object, to be given away.
+    def give(object : T) : Int32
+      @new.call(Pointer(Void).new(Entry(T).new(object).object_id).address.to_u32!.to_i32!)
+    end
+
+    # Takes the object out of a handle that was given to the component.
+    def take(handle : Int32) : T
+      entry = entry(@representation.call(handle))
+      entry.taken = true
+      object = entry.object
+      @drop.call(handle)
+      object
+    end
+
+    # The object of a handle that was lent to the component, which gets the
+    # representation in its place.
+    def get(representation : Int32) : T
+      entry(representation).object
+    end
+
+    # Called when the last handle was dropped.
+    def destroy(representation : Int32) : Nil
+      entry = entry(representation)
+      entry.object.drop unless entry.taken?
+      GC.free(Pointer(Void).new(entry.object_id))
+    end
+
+    private def entry(representation : Int32) : Entry(T)
+      Memory.pointer(representation).as(Void*).as(Entry(T))
+    end
+  end
+end

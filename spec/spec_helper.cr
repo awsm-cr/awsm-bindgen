@@ -10,6 +10,6 @@ require "../src/bindings"
 
 # Generates bindings while the program is compiled. In its own specs, the shard
 # cannot be required by its name.
-macro bindings(path, world)
-  {{ run("../src/cli", path, "--world=#{world.id}").stringify.gsub(/require "awsm-bindgen\/bindings"/, "").id }}
+macro bindings(path, world, dependency = nil)
+  {{ run("../src/cli", path, "--world=#{world.id}", dependency ? "--dependency=#{dependency.id}" : "--features=").stringify.gsub(/require "awsm-bindgen\/bindings"/, "").id }}
 end

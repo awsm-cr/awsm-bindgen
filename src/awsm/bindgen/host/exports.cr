@@ -11,9 +11,9 @@ module Awsm::Bindgen
       @output.line("#") if unit.item.metadata.docs
       @output.comment("The interface `#{unit.key}` of an instance.")
       @output.definition("class #{unit.scope.name}") do
-        Definitions.new(@plan, unit, @output).write
+        HostDefinitions.new(@plan, unit, @output).write
         unit.resources.each { |resource| write_resource(unit, resource) }
-        types = Types.new(@plan, unit, unit.scope, "@context")
+        types = HostTypes.new(@plan, unit, unit.scope, "@context")
         @output.line("# :nodoc:")
         @output.definition("def initialize(@context : #{types.bindings("Context")})") { }
         write_functions(unit.free_functions, types, "#{unit.key}#")
@@ -22,7 +22,7 @@ module Awsm::Bindgen
 
     private def write_resource(unit : Unit, resource : WIT::TypeDef) : Nil
       scope = unit.scope(resource)
-      types = Types.new(@plan, unit, scope, "@context")
+      types = HostTypes.new(@plan, unit, scope, "@context")
       @output.docs(resource.metadata)
       @output.line("#") if resource.metadata.docs
       @output.comment("A handle to a resource of the component. Drop it when it is not needed any more.")
@@ -31,7 +31,7 @@ module Awsm::Bindgen
       end
     end
 
-    private def write_functions(functions : Array(WIT::Function), types : Types, path : String, reserved = [] of String, names = Names.new(Names::METHODS + reserved.to_a)) : Nil
+    private def write_functions(functions : Array(WIT::Function), types : HostTypes, path : String, reserved = [] of String, names = Names.new(Names::METHODS + reserved.to_a)) : Nil
       functions.each do |function|
         signature = Signature.new(function, names)
         @output.docs(function.metadata)
@@ -48,7 +48,7 @@ module Awsm::Bindgen
     # Writes the class for instances of the world.
     def write_instance : Nil
       scope = @plan.root.reserved("Instance")
-      types = Types.new(@plan, @plan.main, scope, "@context")
+      types = HostTypes.new(@plan, @plan.main, scope, "@context")
       names = Names.new(Names::METHODS + ["untyped"])
       interfaces = accessors(names)
       @output.comment("An instance of a component for the world `#{@plan.world.name}`.")

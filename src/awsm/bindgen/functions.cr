@@ -30,12 +30,13 @@ module Awsm::Bindgen
       end
     end
 
-    # The method header. `first` is a parameter in front of the others.
-    def header(types : Types, first : String? = nil) : String
+    # The method header. `first` is a parameter in front of the others, and
+    # `receiver` what the method is defined on, such as `self.`.
+    def header(types : Types, first : String? = nil, receiver : String = "") : String
       params = @params.map { |name, type| "#{name} : #{types.crystal(type)}" }
       params.unshift(first) if first
       list = "(#{params.join(", ")})" unless params.empty?
-      "def #{@name}#{list} : #{types.crystal(@function.result)}"
+      "def #{receiver}#{@name}#{list} : #{types.crystal(@function.result)}"
     end
   end
 end

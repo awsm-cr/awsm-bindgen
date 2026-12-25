@@ -6,7 +6,7 @@ module Awsm::Bindgen
     @methods : Hash(WIT::TypeDef, Array(Signature))
 
     def initialize(@plan : Plan, @unit : Unit, @output : Output)
-      @types = Types.new(@plan, @unit, @unit.scope, "_context")
+      @types = HostTypes.new(@plan, @unit, @unit.scope, "_context")
       @host = signatures(@unit.free_functions)
       @methods = @unit.resources.to_h { |resource| {resource, signatures(@unit.methods(resource), ["drop"])} }
     end
@@ -31,13 +31,13 @@ module Awsm::Bindgen
       write_host if host?
     end
 
-    private def caller_param(types : Types) : String
+    private def caller_param(types : HostTypes) : String
       "caller : #{types.runtime("Caller")}"
     end
 
     private def write_resource(resource : WIT::TypeDef, methods : Array(Signature)) : Nil
       scope = @unit.scope(resource)
-      types = Types.new(@plan, @unit, scope)
+      types = HostTypes.new(@plan, @unit, scope)
       @output.docs(resource.metadata)
       @output.line("#") if resource.metadata.docs
       @output.comment("A resource of the host. Include this in a class to implement it.")
@@ -53,7 +53,7 @@ module Awsm::Bindgen
 
     private def write_host : Nil
       scope = @unit.scope.reserved("Host")
-      types = Types.new(@plan, @unit, scope)
+      types = HostTypes.new(@plan, @unit, scope)
       @output.comment("What the host implements for #{description}.")
       @output.definition("module Host") { write_abstract(@host, types) }
     end
@@ -62,7 +62,7 @@ module Awsm::Bindgen
       @unit.key.try { |key| "the interface `#{key}`" } || "the world `#{@plan.world.name}` itself"
     end
 
-    private def write_abstract(signatures : Array(Signature), types : Types) : Nil
+    private def write_abstract(signatures : Array(Signature), types : HostTypes) : Nil
       signatures.each do |signature|
         @output.docs(signature.function.metadata)
         @output.line("abstract #{signature.header(types, caller_param(types))}")

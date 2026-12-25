@@ -18,6 +18,11 @@ module Awsm::Bindgen
       @io << text << '\n'
     end
 
+    # Writes a line of a string, which must not be indented.
+    def raw(text : String) : Nil
+      @io << text << '\n'
+    end
+
     # Separates what follows by a blank line, unless a block has just begun.
     def gap : Nil
       @blank = !@empty
@@ -32,6 +37,14 @@ module Awsm::Bindgen
       @blank = false
       @empty = false
       line("end")
+    end
+
+    # Writes a header with lines that belong to it, such as `when` in a `case`.
+    def section(header : String, & : ->) : Nil
+      line(header)
+      @depth += 1
+      yield
+      @depth -= 1
     end
 
     # Like `#block`, for a definition that is set apart from others.

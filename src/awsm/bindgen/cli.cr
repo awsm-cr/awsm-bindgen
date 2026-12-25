@@ -11,16 +11,18 @@ module Awsm::Bindgen
       features = [] of String
       dependencies = [] of String
       paths = [] of String
-      done = false
+      done = guest = false
       parser = OptionParser.new do |parser|
         parser.banner = <<-TEXT
           Usage: awsm-bindgen [options] PATH
 
-          Generates Crystal bindings for hosts of components that are written for a WIT
-          world. PATH is a WIT file, a directory with WIT files, or a component.
+          Generates Crystal bindings for a WIT world: for programs that run components,
+          or for components that are written in Crystal. PATH is a WIT file, a directory
+          with WIT files, or a component.
 
           TEXT
         parser.on("-w WORLD", "--world=WORLD", "The world, unless there is only one") { |value| world = value }
+        parser.on("-g", "--guest", "Generate bindings for a component, instead of a host") { guest = true }
         parser.on("-m NAME", "--module=NAME", "The Crystal module, instead of one named after the world") { |value| module_name = value }
         parser.on("-o FILE", "--output=FILE", "Write to the file instead of standard output") { |value| output = value }
         parser.on("-d PATH", "--dependency=PATH", "Another WIT package that PATH refers to") { |value| dependencies << value }
@@ -36,7 +38,7 @@ module Awsm::Bindgen
       return fail(stderr, "expected one path, see --help") unless paths.size == 1
 
       resolution = Component::WIT.load(paths[0], dependencies, features)
-      bindings = Bindgen.generate(resolution.world(world), module_name)
+      bindings = Bindgen.generate(resolution.world(world), module_name, guest: guest)
       if path = output
         File.write(path, bindings)
       else
