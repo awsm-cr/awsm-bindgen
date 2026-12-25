@@ -15,6 +15,7 @@ class Checks
     at_once
     messages
     synchronous
+    jobs
     memory
     arguments
     cancelled
@@ -66,6 +67,19 @@ class Checks
     # Nothing is wrong afterwards.
     expect("fibers in a synchronous function, again", Work.count(20), 20)
     expect("exceptions", Work.rescue_all, ["KeyError: deep", "ensure", "IndexError", "ArgumentError", "OverflowError", "TypeCastError", "ArgumentError", "in a fiber"])
+  end
+
+  # The resources belong to the other component.
+  private def jobs : Nil
+    results = [] of UInt32
+    Work.jobs(5).each do |job|
+      input = job.input
+      next job.drop if input == 5
+      job.complete(input * input)
+      results << Work.finish(job)
+    end
+    expect("resources of another component", results, [1, 4, 9, 16])
+    expect("resources that are not given back", Work.dropped_jobs, 1)
   end
 
   private def memory : Nil

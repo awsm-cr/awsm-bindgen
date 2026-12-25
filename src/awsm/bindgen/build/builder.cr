@@ -70,9 +70,9 @@ module Awsm::Bindgen
       command << "-Dwithout_openssl" unless flags.any?(&.includes?("crypto"))
       command << "-Dwithout_zlib" unless flags.any?(&.includes?("-lz"))
       command.concat(@options.compiler_flags).concat(@options.sources)
-      # Libraries of this system are of no use.
-      environment = {"PKG_CONFIG_LIBDIR" => directory, "PKG_CONFIG_PATH" => nil, "CRYSTAL_LIBRARY_PATH" => directory}
-      linker = run(ENV["CRYSTAL"]?.presence || "crystal", command, environment)
+      # Libraries of this system are of no use, except for programs that macros run.
+      environment = {"PKG_CONFIG_LIBDIR" => directory, "PKG_CONFIG_PATH" => nil, "CRYSTAL_PATH" => search_path(directory)}
+      linker = run(crystal, command, environment)
       @component = component?("#{base}.ll")
       File.open("#{base}.ll") do |input|
         File.open("#{base}.rewritten.ll", "w") { |output| @exports = LLVMIR.rewrite(input, output, @component) }
@@ -80,7 +80,39 @@ module Awsm::Bindgen
       run(@tools.program("clang"), [*TARGET, @options.release? ? "-O3" : "-O1", "-Wno-override-module", "-c", "#{base}.rewritten.ll", "-o", "#{base}.o"])
       # Commands that look for a library fall back to its usual name.
       flags = (linker.lines.last? || "").gsub(/`.*?printf %s '(.*?)'`/) { $1 }
-      Process.parse_arguments(flags).skip_while(&.!= "-lc").skip(1)
+      Process.parse_arguments(flags).skip_while(&.!= "-lc").skip(1) - native_directories
+    end
+
+    # Flags for the directories with libraries of this system.
+    private def native_directories : Array(String)
+      run(crystal, {"env", "CRYSTAL_LIBRARY_PATH"}).chomp.split(Process::PATH_DELIMITER).map { |path| "-L#{path}" }
+    end
+
+    private def crystal : String
+      ENV["CRYSTAL"]?.presence || "crystal"
+    end
+
+    # Files that need others first, because Crystal leaves these out for WebAssembly.
+    private INCOMPLETE = {"http", "http/client", "http/server", "http/web_socket"}
+    private LEFT_OUT   = {"http/request", "http/client/response"}
+
+    # Where Crystal looks for files. A directory with replacements comes first.
+    private def search_path(directory : String) : String
+      path = run(crystal, {"env", "CRYSTAL_PATH"}).chomp
+      replacements = File.join(directory, "replacements")
+      Dir.mkdir_p(File.join(replacements, "io"))
+      Dir.mkdir_p(File.join(replacements, "http"))
+      # Crystal's sockets need this for WebAssembly, but it is not there any more.
+      File.touch(File.join(replacements, "io", "evented.cr"))
+      if library = path.split(Process::PATH_DELIMITER).map { |entry| File.expand_path(entry) }.find { |entry| File.exists?(File.join(entry, "http", "client.cr")) }
+        INCOMPLETE.each do |name|
+          target = File.join(replacements, "#{name}.cr")
+          # Only relative paths can lead out of the directories that Crystal searches.
+          from = Path[library].relative_to(File.dirname(File.expand_path(target)))
+          File.write(target, {*LEFT_OUT, name}.join { |file| "require #{File.join(".", from, file).inspect}\n" })
+        end
+      end
+      "#{replacements}#{Process::PATH_DELIMITER}#{path}"
     end
 
     @component = false
@@ -114,25 +146,20 @@ module Awsm::Bindgen
       mod = Binary::Parser.parse(core)
       # What a program needs besides this and how it is run is up to the adapter.
       core = with_world(core, "program", "package awsm:program; world program {}") unless Component::WIT::Componentizer.metadata?(mod)
-      core = with_world(core, "timers", TIMERS) if mod.imports.any? { |import| import.module_name == CLOCK }
+      WORLDS.each do |(name, prefix, version), wit|
+        next unless mod.imports.any? { |import| import.module_name.starts_with?(prefix) && import.module_name.ends_with?(version) }
+        core = with_world(core, name, wit)
+      end
       Component::WIT::Componentizer.componentize(core, {"wasi_snapshot_preview1" => adapter})
     end
 
-    # What fibers of asynchronous functions need to sleep.
-    private CLOCK  = "wasi:clocks/monotonic-clock@0.3.0"
-    private TIMERS = <<-WIT
-      package awsm:runtime;
-
-      world timers {
-        import #{CLOCK};
-      }
-
-      package wasi:clocks@0.3.0 {
-        interface monotonic-clock {
-          wait-for: async func(how-long: u64);
-        }
-      }
-      WIT
+    # Worlds with what the runtime imports itself, along with the interfaces that tell whether it
+    # does. They only have the functions that it uses.
+    private WORLDS = {
+      {"timers", "wasi:clocks/", "@0.3.0"}    => {{ read_file("#{__DIR__}/worlds/timers.wit") }},
+      {"sockets", "wasi:sockets/", "@0.2.12"} => {{ read_file("#{__DIR__}/worlds/sockets-0.2.wit") }},
+      {"sockets", "wasi:sockets/", "@0.3.0"}  => {{ read_file("#{__DIR__}/worlds/sockets-0.3.wit") }},
+    }
 
     # Says that a program was written for a world, too.
     private def with_world(core : Bytes, name : String, wit : String) : Bytes

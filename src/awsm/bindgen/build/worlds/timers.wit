@@ -1,0 +1,12 @@
+// What fibers of asynchronous functions need to sleep.
+package awsm:runtime;
+
+world timers {
+  import wasi:clocks/monotonic-clock@0.3.0;
+}
+
+package wasi:clocks@0.3.0 {
+  interface monotonic-clock {
+    wait-for: async func(how-long: u64);
+  }
+}

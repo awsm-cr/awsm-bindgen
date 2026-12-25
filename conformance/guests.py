@@ -11,7 +11,10 @@
   calls. The composed component runs in both, too.
 - `memory` reads objects that only unusual addresses refer to while garbage is collected,
   and needs more memory than there is unless that happens. `garbage` checks that nothing
-  stays because something looks like a reference to it. Both run in wasmtime.
+  stays because something looks like a reference to it. `system` checks pipes, signals,
+  what happens instead of starting processes, and procs that stand in for others. All run
+  in wasmtime.
+- Only programs that use sockets may import `wasi:sockets`, which `network.py` tests.
 
 Every component has to be valid for `wasm-tools`. This is done with and without
 optimizations. Any failure fails the run. Needs crystal and `wasm-tools` on PATH (or WASM_TOOLS); everything else is fetched.
@@ -38,9 +41,9 @@ WORLDS = {"caller": KINDS, "implementer": KINDS, "driver": os.path.join(HERE, "g
 FEATURES = ["async", "map", "error-context", "fixed-length-lists", "accessors"]
 # What `driver` and `boss` return: the number of their checks and no failures.
 CHECKS = 39
-CREW_CHECKS = 20
+CREW_CHECKS = 22
 # Programs without a world of their own, how many bytes they get, and what they print.
-PROGRAMS = {"memory": (80_000_000, "wrong: 0\nkept: 30688890, 909090\n"), "garbage": (80_000_000, "failures: 0\n")}
+PROGRAMS = {"system": (80_000_000, "failures: 0\n"), "memory": (80_000_000, "wrong: 0\nkept: 30688890, 909090\n"), "garbage": (80_000_000, "failures: 0\n")}
 # Programs that this needs.
 SOURCES = {"bindgen": "../src/main.cr", "compose": "compose.cr", "guests_spec": "guests_spec.cr"}
 MODES = {"debug": [], "release": ["--release"]}
@@ -89,6 +92,8 @@ def main():
         if error:
             raise RuntimeError(f"{world} ({mode}) {error}")
         run([tools, "validate", "--features", "all", target])
+        if "wasi:sockets" in run([tools, "component", "wit", target]):
+            raise RuntimeError(f"{world} ({mode}) imports sockets that it does not use")
 
     with futures.ThreadPoolExecutor(options.jobs) as pool:
         programs = {name: pool.submit(program, name) for name in SOURCES}

@@ -69,7 +69,9 @@ describe Awsm::Bindgen::LLVMIR do
 
   it "only exports what the host calls" do
     attributes = {"_start", "main", "__crystal_malloc64", "cabi_realloc", "a:b/c#f"}.map { |name| %(attributes #1 = { uwtable "wasm-export-name"="#{name}" }) }.join('\n')
-    rewrite(attributes).scan(/-name"="([^"]*)"/).map(&.[1]).should eq ["_start", "cabi_realloc", "a:b/c#f"]
+    rewrite(attributes).scan(/-name"="([^"]*)"/).map(&.[1]).should eq ["_start", "a:b/c#f"]
+    sockets = %(declare void @"wasi:sockets/network@0.2.12#f"(i32)\n)
+    rewrite(sockets + attributes).scan(/-name"="([^"]*)"/).map(&.[1]).should eq ["_start", "cabi_realloc", "a:b/c#f"]
     rewrite(attributes, component: true).scan(/-name"="([^"]*)"/).map(&.[1]).should eq ["cabi_realloc", "a:b/c#f"]
   end
 end

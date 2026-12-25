@@ -36,7 +36,7 @@ module Awsm::Bindings
     private NONE      = 0
 
     # The state of a subtask that is complete. Later ones are for cancelled ones.
-    private RETURNED = 2
+    RETURNED = 2
 
     # A fiber that waits for a subtask, or for a stream or future.
     private class Waiter
@@ -48,11 +48,13 @@ module Awsm::Bindings
       # Memory that the host writes to although nothing waits any more.
       property abandoned : Call?
 
-      def initialize(@fiber : Fiber, @task : Task?)
+      def initialize(@fiber : Fiber | Runtime::Signal, @task : Task?)
       end
 
       def resolve(@result : Int32) : Nil
-        @fiber.enqueue unless @abandoned
+        return if @abandoned
+        fiber = @fiber
+        fiber.is_a?(Fiber) ? fiber.enqueue : fiber.notify
       end
     end
 
@@ -166,7 +168,7 @@ module Awsm::Bindings
       @set
     end
 
-    private def expect(waitable : Int32) : Nil
+    protected def expect(waitable : Int32) : Nil
       Intrinsics.waitable_join(waitable, set)
       @expected += 1
     end
@@ -199,6 +201,31 @@ module Awsm::Bindings
         raise WouldBlockError.new
       end
       result
+    end
+
+    # Like `.wait`, but gives up if `timeout` is over or something else notifies `signal`. The
+    # block then has to cancel what is waited for, and returns the result of that. The host uses
+    # `memory` until then.
+    def self.wait_for(waitable : Int32, signal : Runtime::Signal, timeout : Time::Span?, *memory : UInt8*, & : -> Int32) : Int32
+      @@waiters[waitable] = waiter = Waiter.new(signal, @@current)
+      if task = waiter.task
+        task.expect(waitable)
+      else
+        @@orphans << waitable
+        Runtime::Events.poll = -> { poll }
+      end
+      signal.wait(timeout) do
+        # Cancelling could take time, too.
+        call = waiter.abandoned = Call.new
+        memory.each { |pointer| call.hold(pointer) }
+        raise WouldBlockError.new
+      end
+      waiter.result || begin
+        @@waiters.delete(waitable)
+        Intrinsics.waitable_join(waitable, 0)
+        waiter.task ? waiter.task.try(&.resolved) : @@orphans.delete(waitable)
+        yield
+      end
     end
 
     protected def wait(waitable : Int32, fiber : Fiber) : Nil
@@ -337,14 +364,19 @@ module Awsm::Bindings
       Fiber.yield if Crystal::Scheduler.awsm_runnable?
     end
 
-    # Lets fibers of asynchronous functions sleep. The generated code for a world with
-    # such functions uses this, because it needs a function of the host.
+    # Lets fibers of asynchronous functions sleep and wait for sockets. The generated code for a
+    # world with such functions uses this, because it needs other functions of the host.
     macro support_timers
       module ::Awsm::Bindings::Runtime::Events
         def self.add(timer : Timer) : Nil
           previous_def
           Task.timers ||= ->(task : Task) { task.arm }
         end
+      end
+
+      # Sockets are those of WASI 0.3, too.
+      module ::Awsm::Bindings::Runtime
+        ASYNCHRONOUS = true
       end
     end
   end

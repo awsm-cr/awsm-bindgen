@@ -1,6 +1,6 @@
 # The specs of the bindings with guests that are written in Crystal: the
 # components `caller.wasm` and `implementer.wasm` in the directory AWSM_GUESTS,
-# which `guests.py` makes. They import WASI, which Crystal's standard library uses.
+# which `guests.cr` makes. They import WASI, which Crystal's standard library uses.
 # The composed component there is called through bindings, too.
 require "awsm-wasi"
 require "../spec/awsm/bindings/guests"

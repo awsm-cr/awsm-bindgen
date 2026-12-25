@@ -1,16 +1,144 @@
-# Programs that start others at some point can be compiled, as long as they do not get
-# there. Crystal's standard library lacks these functions for WebAssembly, although it
-# has others that raise the same.
+{% skip_file unless flag?(:wasm32) %}
+
+# WASI cannot start processes. Attempts fail like those to start a program that is not
+# there, so whatever deals with that works. The program itself is a process with number 1
+# that is alone.
 
 # :nodoc:
 struct Crystal::System::Process
-  def self.prepare_args(*arguments) : NoReturn
-    raise NotImplementedError.new("Process.new")
+  # The program itself.
+  private SELF = 1
+
+  def self.prepare_args(args : Enumerable(String)) : String
+    args.first
   end
 
-  def self.spawn(*arguments, &) : LibC::PidT
-    # The block is for errors, and would never be called.
-    yield Errno::ENOSYS, "" if arguments.empty?
-    raise NotImplementedError.new("Process.new")
+  def self.prepare_args(command : String, args : Enumerable(String)?, shell : Bool) : String
+    command
+  end
+
+  # Yields the reason why nothing was started. Usually, the block raises it.
+  def self.spawn(command, shell, env, clear_env, input, output, error, chdir, &) : LibC::PidT
+    begin
+      yield Errno::ENOSYS, command
+    rescue ::File::Error
+    end
+    fail_start(command)
+  end
+
+  def self.replace(command, args, shell, env, clear_env, input, output, error, chdir) : NoReturn
+    fail_start(command)
+  end
+
+  private def self.fail_start(command : String) : NoReturn
+    raise ::File::Error.from_os_error("Error executing process, as WebAssembly has none", Errno::ENOSYS, file: command)
+  end
+
+  def self.exit(status) : NoReturn
+    LibC.exit(status) if status.is_a?(Int32)
+    if signal = status.exit_signal?
+      signal(SELF, signal.value)
+      LibC.exit(128 + signal.value)
+    end
+    LibC.exit(status.exit_code)
+  end
+
+  def self.pgid : Int32
+    SELF
+  end
+
+  def self.pgid(pid) : Int32
+    check("getpgid", pid)
+    SELF
+  end
+
+  # Linux says 0, too, if the parent is outside of the container.
+  def self.ppid : Int32
+    0
+  end
+
+  def self.exists?(pid) : Bool
+    pid == SELF
+  end
+
+  def self.signal(pid, signal) : Nil
+    # 0 is the group of the program.
+    check("kill", pid) unless pid == 0
+    Signal.awsm_send(::Signal.new(signal.to_i32))
+  end
+
+  private def self.check(function : String, pid) : Nil
+    raise RuntimeError.from_os_error(function, Errno::ESRCH) unless exists?(pid)
+  end
+
+  @[Deprecated("Use `#on_terminate` instead")]
+  def self.on_interrupt(&handler : ->) : Nil
+    ::Signal::INT.trap { handler.call }
+  end
+
+  def self.on_terminate(&handler : ::Process::ExitReason ->) : Nil
+    {::Signal::INT, ::Signal::HUP, ::Signal::TERM}.each do |signal|
+      signal.trap { handler.call(::Process::Status[signal].exit_reason) }
+    end
+  end
+
+  def self.ignore_interrupts! : Nil
+    ::Signal::INT.ignore
+  end
+
+  def self.restore_interrupts! : Nil
+    ::Signal::INT.reset
+  end
+
+  # WASI does not say how much of the time the program was running.
+  def self.times : ::Process::Tms
+    LibC.clock_gettime(LibC::CLOCK_MONOTONIC, out time)
+    ::Process::Tms.new(time.tv_sec.to_f64 + time.tv_nsec / 1e9, 0.0, 0.0, 0.0)
+  end
+
+  def self.chroot(path) : Nil
+    raise RuntimeError.from_os_error("Failed to chroot", Errno::ENOSYS)
+  end
+end
+
+class Process
+  # Nothing is opened for a process that will not start. `File::NULL` does not exist.
+  private def stdio_to_fd(stdio : Stdio, for standard : IO::FileDescriptor) : IO::FileDescriptor
+    standard
+  end
+
+  private def self.exec_stdio_to_fd(stdio : ExecStdio, for standard : IO::FileDescriptor) : IO::FileDescriptor
+    standard
+  end
+end
+
+# Crystal's standard library lacks these for WebAssembly.
+class Process::Status
+  # :nodoc:
+  def exit_signal? : Signal?
+    code = signal_code
+    Signal.new(code) unless code.zero?
+  end
+
+  # :nodoc:
+  def exit_signal : Signal
+    Signal.new(signal_code)
+  end
+
+  # :nodoc:
+  def exit_reason : ExitReason
+    case exit_signal?
+    when nil                    then ExitReason::Normal
+    when .abrt?, .kill?, .quit? then ExitReason::Aborted
+    when .hup?                  then ExitReason::TerminalDisconnected
+    when .term?                 then ExitReason::SessionEnded
+    when .int?                  then ExitReason::Interrupted
+    when .trap?                 then ExitReason::Breakpoint
+    when .segv?                 then ExitReason::AccessViolation
+    when .bus?                  then ExitReason::BadMemoryAccess
+    when .ill?                  then ExitReason::BadInstruction
+    when .fpe?                  then ExitReason::FloatException
+    else                             ExitReason::Signal
+    end
   end
 end

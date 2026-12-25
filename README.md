@@ -190,15 +190,59 @@ Exceptions, fibers and garbage collection work as in other Crystal programs, on 
 
 WebAssembly has no way to look into running functions or to switch between them. So `awsm-bindgen build` changes the functions in which a fiber may have to wait or garbage may be collected: they can save their variables in memory, return, and continue later. Garbage is only collected in loops that allocate memory, in recursive functions that do, and where functions that the host calls begin. Code that only leads to an exception does not count. All other functions stay as they are, and loops in changed functions that need none of this are moved to functions of their own, so they are as fast as without it. What remains is a check in each round of a loop that allocates, and one at the start of changed functions. It is noticeable where these do little else.
 
+### Sockets, pipes and processes
+
+`TCPSocket`, `TCPServer`, `UDPSocket`, `Socket::Addrinfo`, and with them `HTTP::Client` and `HTTP::Server`, use the network of the host through `wasi:sockets`. A fiber that waits for a socket lets the others run, so a program can serve and send requests at once:
+
+```crystal
+require "awsm-bindgen/runtime"
+require "http"
+
+server = HTTP::Server.new { |context| context.response.print "Hello!" }
+address = server.bind_tcp("127.0.0.1", 0)
+spawn { server.listen }
+puts HTTP::Client.get("http://#{address}").body
+```
+
+- Only programs that require `socket`, which `http` does, can import `wasi:sockets`. The version is 0.3 if the world exports `async` functions, and else 0.2.
+- The host has to allow it, as with `awsm run --allow-network app.wasm` or `wasmtime run -S inherit-network,allow-ip-name-lookup app.wasm`. Otherwise there is a `Socket::Error` or `Socket::Addrinfo::Error` that says so.
+- In a world with `async` exports, functions that are not `async` cannot wait for sockets, as for anything else of the host: this raises `Awsm::Bindings::WouldBlockError`.
+- WASI has no TLS, so requests to `https` need a library for it. It has no UNIX sockets either (but `UNIXSocket.pair` works, in memory), no broadcasts, multicast groups, `SO_LINGER`, `SO_REUSEPORT`, or interfaces of the network. Sockets for IPv6 do not get IPv4. Using what does not exist raises a `Socket::Error`. Services have to be numbers, or well-known names such as `http`.
+
+`IO.pipe` connects fibers of the program, in memory. It blocks and closes as elsewhere.
+
+WebAssembly has no way to start other programs. `Process.run`, `Process.new`, `Process.exec` and `` `ls` `` compile, but raise a `File::Error` whose `os_error` is `Errno::ENOSYS`. A program can send signals to itself and handle them with `Process.on_terminate` or `Signal#trap`; nothing else sends any. Its `Process.pid` is 1. `exit` and `at_exit` work, but WASI only tells the host whether the status is 0.
+
 ### Limits
 
 - Fibers have a stack of 256 KiB, or what `-Dfiber_stack=BYTES` says. The main one, for functions that are not `async`, has 1 MiB.
 - Garbage of code without loops or recursion stays until the next place where it can be collected, so memory can grow by that much. The same is true for what is allocated in a `drop`, or while a constant or class variable is initialized that a function without any such place uses first.
 - An object is garbage as soon as nothing will use it any more, even if a variable that refers to it still exists. So its `finalize` can be called, and a `WeakRef` to it become empty, before the end of the method.
 - No fiber can wait in the `drop` of a resource, or while a constant or class variable is initialized. This ends the instance.
-- There are no backtraces, signals, processes, pipes, sockets or threads.
+- There are no backtraces or threads, no other processes, and no copies of file descriptors, as `IO::FileDescriptor#reopen` makes them.
 - C libraries other than PCRE2 have to be built for WebAssembly and passed with `--link-flags`, as in `--link-flags='-L lib -lz'`. Crystal's standard library needs OpenSSL for `Digest`, zlib for `Compress`, GMP for `Big`, libyaml and libxml2.
-- A component can pass on what it borrowed and lend what it owns of an imported resource, but not lend a resource that it exports. WIT has no type for that: what an import uses is imported, too, so it is another resource, even if it has the same name. The Component Model does not allow a `borrow` in results, streams and futures at all; such WIT is rejected.
+- A component can pass on what it borrowed, and lend what it owns, of a resource that it imports, but not of one that it exports. See [below](#passing-on-resources-that-a-component-exports).
+- The Component Model does not allow a `borrow` in results, streams and futures. Such WIT is rejected.
+
+### Passing on resources that a component exports
+
+An import can never take or return a resource that the component itself exports, neither as `borrow` nor to own. This is not a limit of WIT or `awsm-bindgen`: the binary format has no valid component that does it. The type of an import may only refer to resources that are imported, since imports have to exist before the component, and its resources do not exist before it does. A WIT interface that is both imported and exported therefore contains two different resources of the same name. Two designs do the same:
+
+- **Let others ask.** Whoever needs the resource gets it from an export and gives it back to one:
+
+  ```wit
+  interface work {
+    resource job {
+      input: func() -> u32;
+      complete: func(output: u32);
+    }
+    jobs: async func(count: u32) -> stream<job>;
+    finish: func(job: job) -> u32;
+  }
+  ```
+
+  `jobs` hands over jobs when there are any, so this also replaces calls from inside. In Crystal, `finish` gets the object that was put into the stream. [`worker.cr`](conformance/guests/worker.cr) and [`boss.cr`](conformance/guests/boss.cr) are the two sides, and are tested.
+- **Let someone else make the resource.** If the host or a third component implements the interface with the resource, it is an import for everyone, and can be lent and passed on in every direction.
 
 ## Command
 
@@ -230,7 +274,7 @@ awsm-bindgen build [options] SOURCE...
 
 On every push, bindings are generated for the packages that wit-bindgen is tested with and for WASI 0.2 and 0.3, compiled, and linked with components for these worlds. Components written in Rust pass values of every type in both directions.
 
-Bindings for components are generated for the same packages, and each is compiled to a valid component. Components written in Crystal have to pass the same specs as those in Rust, and exchange values of every type with those and with each other, in wasmtime and in awsm. So do 7,240 examples of the specs of Crystal's own standard library, of which 22 need something that WebAssembly lacks. The example above is compiled and run. See [`conformance/`](conformance/README.md).
+Bindings for components are generated for the same packages, and each is compiled to a valid component. Components written in Crystal have to pass the same specs as those in Rust, and exchange values of every type with those and with each other, in wasmtime and in awsm. So do 7,861 examples of the specs of Crystal's own standard library, of which 30 need something that WASI or the C library lacks. Programs that use sockets run in both, too. The examples above are compiled and run. See [`conformance/`](conformance/README.md).
 
 ## Development
 

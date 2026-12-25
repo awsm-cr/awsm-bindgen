@@ -1,20 +1,12 @@
-require "digest/sha256"
-require "file_utils"
-require "http/client"
+require "./downloads"
 
 module Awsm::Bindgen
-  # Raised when a component cannot be built.
-  class BuildError < Exception
-  end
-
   # :nodoc:
   # What it takes to compile Crystal to WebAssembly besides Crystal itself.
   #
   # Releases of these are downloaded when they are needed for the first time. Their
   # hashes are known, so that they cannot be anything else.
   class Tools
-    private record Release, name : String, url : String, digest : String
-
     private SDK = "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-35/wasi-sdk-35.0-"
 
     # The WASI SDK by system. It has a compiler for LLVM IR and C, a linker and a C
@@ -36,20 +28,20 @@ module Awsm::Bindgen
     }
 
     # The library behind `Regex`. It is C, so it is compiled here, once.
-    private PCRE2 = Release.new("pcre2-10.50", "https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.50/pcre2-10.50.tar.gz", "6b82c13aec938cc8187e31d067277160ebd2262524c3ecd2dbf392511d623e4d")
+    private PCRE2 = Downloads::Release.new("pcre2-10.50", "https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.50/pcre2-10.50.tar.gz", "6b82c13aec938cc8187e31d067277160ebd2262524c3ecd2dbf392511d623e4d")
 
     # Its sources that make up the library for strings of bytes. It has no compiler
     # for WebAssembly, so patterns are interpreted.
     private PCRE2_SOURCES = %w(auto_possess chartables chkdint compile compile_cgroup compile_class config context convert dfa_match error extuni find_bracket jit_compile maketables match match_data match_next newline ord2utf pattern_info script_run serialize string_utils study substitute substring tables ucd valid_utf xclass)
 
-    # More than any of these files has.
-    private MAX_SIZE = 1_i64 << 30
-
     # Files that a configuration script would make of others.
     private PCRE2_FILES = {"config.h.generic" => "config.h", "pcre2.h.generic" => "pcre2.h", "pcre2_chartables.c.dist" => "pcre2_chartables.c"}
 
+    @downloads : Downloads
+
     # `directory` is where tools are kept, and `log` is told what is downloaded.
-    def initialize(@directory : String = Tools.default_directory, @log : IO = STDERR)
+    def initialize(directory : String = Tools.default_directory, @log : IO = STDERR)
+      @downloads = Downloads.new(directory, @log)
     end
 
     def self.default_directory : String
@@ -60,7 +52,7 @@ module Awsm::Bindgen
     getter sdk : String do
       system = {{ (flag?(:aarch64) ? "arm64" : flag?(:x86_64) ? "x86_64" : "other") + (flag?(:darwin) ? "-macos" : flag?(:linux) ? "-linux" : "-other") }}
       digest = SDKS[system]? || raise BuildError.new("there is no WASI SDK for this system")
-      unpack(Release.new("wasi-sdk-35", "#{SDK}#{system}.tar.gz", digest))
+      @downloads.unpack(Downloads::Release.new("wasi-sdk-35", "#{SDK}#{system}.tar.gz", digest))
     end
 
     # A program of the WASI SDK.
@@ -83,9 +75,9 @@ module Awsm::Bindgen
     # A directory with the library that `Regex` needs.
     def pcre2 : String
       # What the SDK is belongs to the name, as another one may compile it differently.
-      fetch(PCRE2, "-#{File.basename(sdk)}") do |file, target|
+      @downloads.fetch(PCRE2, "-#{File.basename(sdk)}") do |file, target|
         directory = "#{target}-source"
-        extract(PCRE2, file, directory)
+        @downloads.extract(PCRE2, file, directory)
         source = File.join(directory, Dir.children(directory).first, "src")
         PCRE2_FILES.each { |from, to| File.copy(File.join(source, from), File.join(source, to)) }
         @log.puts "Compiling PCRE2"
@@ -99,81 +91,13 @@ module Awsm::Bindgen
     # calls, or a `command`, which is a program.
     def adapter(kind : String) : String
       name = "wasi_snapshot_preview1.#{kind}-52.wasm"
-      fetch(Release.new(name, "#{WASMTIME}#{kind}.wasm", ADAPTERS[kind])) { |file, target| File.rename(file, target) }
-    end
-
-    # Returns the only directory in an archive.
-    private def unpack(release : Release) : String
-      directory = fetch(release) do |file, target|
-        extract(release, file, target)
-      end
-      File.join(directory, Dir.children(directory).first)
-    end
-
-    private def extract(release : Release, file : String, target : String) : Nil
-      Dir.mkdir(target)
-      status = Process.run("tar", {"-xzf", file, "-C", target}, error: @log)
-      raise BuildError.new("cannot unpack #{release.url}") unless status.success?
+      @downloads.fetch(Downloads::Release.new(name, "#{WASMTIME}#{kind}.wasm", ADAPTERS[kind])) { |file, target| File.rename(file, target) }
     end
 
     # Runs a program of the WASI SDK.
     private def execute(name : String, arguments : Array(String), directory : String) : Nil
       status = Process.run(program(name), arguments, chdir: directory, output: @log, error: @log)
       raise BuildError.new("#{name} failed") unless status.success?
-    end
-
-    # Returns the path of what the block makes of a downloaded file. That happens in
-    # another place first, so that nothing incomplete is used, even when several
-    # programs do this at the same time. `variant` is for what else that depends on.
-    private def fetch(release : Release, variant : String = "", & : String, String ->) : String
-      target = File.join(@directory, "#{release.name}-#{release.digest[0, 12]}#{variant}")
-      return target if File.exists?(target)
-      Dir.mkdir_p(@directory)
-      partial = File.tempname("partial", dir: @directory)
-      Dir.mkdir(partial)
-      begin
-        file = File.join(partial, "download")
-        download(release, file)
-        result = File.join(partial, "result")
-        yield file, result
-        begin
-          File.rename(result, target)
-        rescue error : File::Error
-          raise error unless File.exists?(target)
-        end
-      ensure
-        FileUtils.rm_rf(partial)
-      end
-      target
-    end
-
-    private def download(release : Release, path : String) : Nil
-      @log.puts "Downloading #{release.url}"
-      3.times do |attempt|
-        # Networks fail at times.
-        sleep attempt.seconds
-        File.open(path, "w") { |file| get(release.url, file) }
-        break
-      rescue error : IO::Error | OpenSSL::Error
-        raise BuildError.new("cannot download #{release.url}: #{error.message}") if attempt == 2
-      end
-      digest = Digest::SHA256.new.file(path).hexfinal
-      return if digest == release.digest
-      raise BuildError.new("#{release.url} has the hash #{digest} instead of #{release.digest}")
-    end
-
-    # Follows redirects, which is where GitHub has files of releases.
-    private def get(url : String, file : File, redirects : Int32 = 5) : Nil
-      location = HTTP::Client.get(url) do |response|
-        if response.success?
-          # Whoever answers must not be able to fill the disk.
-          raise IO::Error.new("it is too large") if IO.copy(response.body_io, file, MAX_SIZE) == MAX_SIZE
-          return
-        end
-        response.headers["Location"]? if response.status.redirection?
-      end
-      raise IO::Error.new("the server does not have it") if location.nil? || redirects == 0
-      get(URI.parse(url).resolve(location).to_s, file, redirects - 1)
     end
   end
 end

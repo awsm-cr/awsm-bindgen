@@ -4,7 +4,7 @@ private def generate(wit : String) : String
   Awsm::Bindgen.generate(Awsm::Component::WIT.parse(wit).world, guest: true)
 end
 
-# That generated code works is checked by `guests.py` and `guest_worlds.py` in
+# That generated code works is checked by `guests.cr` and `guest_worlds.py` in
 # `conformance`, since it can only be compiled for WebAssembly.
 describe "Awsm::Bindgen for guests" do
   it "makes functions of imports, and modules to implement of exports" do

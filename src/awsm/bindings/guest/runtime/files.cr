@@ -1,3 +1,5 @@
+{% skip_file unless flag?(:wasm32) %}
+
 # Crystal's standard library can use files in WebAssembly, but not open or delete them,
 # although the C library has these functions. It also has wrong constants for finding out
 # whether there is a file.
@@ -74,11 +76,18 @@ end
 
 class IO::FileDescriptor
   private def unbuffered_read(slice : Bytes) : Int32
+    if pipe = @awsm_pipe
+      return pipe.perform(:read, self, slice)
+    end
     @fd_lock.awsm_check
     system_read(slice)
   end
 
   private def unbuffered_write(slice : Bytes) : Nil
+    if pipe = @awsm_pipe
+      pipe.perform(:write, self, slice)
+      return
+    end
     @fd_lock.awsm_check
     until slice.empty?
       slice += system_write(slice)
@@ -91,6 +100,36 @@ class IO::FileDescriptor
   private def unbuffered_close : Nil
     return if @closed
     @closed = true
+    if pipe = @awsm_pipe
+      pipe.perform(:close, self)
+      return
+    end
     event_loop.close(self) if @fd_lock.awsm_close?
+  end
+end
+
+# :nodoc:
+module Crystal::System::FileDescriptor
+  # The one of the standard library calls itself.
+  def self.fcntl(fd, cmd, arg = 0)
+    result = LibC.fcntl(fd, cmd, arg)
+    raise IO::Error.from_errno("fcntl() failed") if result == -1
+    result
+  end
+
+  # What a program can find out about a pipe is what is always true in WASI: other
+  # programs would not get it.
+  private def system_fcntl(cmd, arg = 0)
+    return cmd == LibC::F_GETFD ? LibC::FD_CLOEXEC.to_i32 : 0 if awsm_pipe
+    FileDescriptor.fcntl(fd, cmd, arg)
+  end
+
+  def self.get_blocking(fd : Handle)
+    fcntl(fd, LibC::F_GETFL) & LibC::O_NONBLOCK == 0
+  end
+
+  def self.set_blocking(fd : Handle, value : Bool)
+    flags = fcntl(fd, LibC::F_GETFL)
+    fcntl(fd, LibC::F_SETFL, value ? flags & ~LibC::O_NONBLOCK.to_i32 : flags | LibC::O_NONBLOCK)
   end
 end

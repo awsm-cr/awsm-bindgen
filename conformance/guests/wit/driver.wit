@@ -52,6 +52,17 @@ interface work {
   /// did, and how many were called.
   weak: async func(count: u32) -> tuple<u32, u32>;
 
+  /// Work for others, who get it from `jobs` and give it back to `finish`. An import could
+  /// not do that: it cannot refer to a resource that the component exports.
+  resource job {
+    input: func() -> u32;
+    complete: func(output: u32);
+  }
+  jobs: async func(count: u32) -> stream<job>;
+  finish: func(job: job) -> u32;
+  /// How many jobs were dropped instead.
+  dropped-jobs: func() -> u32;
+
   /// How many tokens were not dropped or finalized, and how many there were.
   tokens: func() -> tuple<u32, u32>;
 }
@@ -100,4 +111,14 @@ world environment {
   export clock: interface {
     now: func() -> u64;
   }
+}
+
+/// Uses sockets of the host.
+world network {
+  /// Returns what went wrong, or what happened if everything is forbidden. See `sockets.cr`
+  /// for the arguments.
+  export check: async func(arguments: list<string>) -> list<string>;
+
+  /// Tries the same without being asynchronous.
+  export check-now: func() -> list<string>;
 }

@@ -1,5 +1,5 @@
 # Checks that garbage does not stay because something looks like a reference to it.
-# `guests.py` runs this. Each check does the same again and again, and says how much
+# `guests.cr` runs this. Each check does the same again and again, and says how much
 # memory is still in use after a collection, or was needed at all, in KB.
 require "awsm-bindgen/runtime"
 require "json"

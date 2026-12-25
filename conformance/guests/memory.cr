@@ -1,4 +1,4 @@
-# Checks that memory stays as long as it is used, and not much longer. `guests.py` runs
+# Checks that memory stays as long as it is used, and not much longer. `guests.cr` runs
 # this with little memory.
 require "awsm-bindgen/runtime"
 

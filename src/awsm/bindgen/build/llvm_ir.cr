@@ -69,8 +69,15 @@ module Awsm::Bindgen
     # objects. It does not have to look there, so they are put between two others.
     private OWN = /\A@"Awsm::Bindings::Runtime::(?:Heap|Collector)::[^"]*" = .*\bglobal /
 
+    # Functions that only the host calls. A program that is not a component does not need them
+    # unless it uses sockets, which are not part of what the C library uses.
+    private ALLOCATION = {"cabi_realloc", "cabi_realloc_adapter"}
+
     @own = [] of String
     @procs = Procs.new
+
+    # Whether the program uses sockets.
+    @sockets = false
 
     # The lines of a function, and labels that stand for others since a landing pad
     # was replaced.
@@ -102,6 +109,9 @@ module Awsm::Bindgen
           @function << line
           @label = ""
           inside = true
+        elsif line.starts_with?("declare ") && line.includes?(%(@"wasi:sockets/))
+          @sockets = true
+          @output.puts line
         elsif line.matches?(OWN)
           @own << line
         elsif line.starts_with?("@__awsm_own_")
@@ -125,6 +135,7 @@ module Awsm::Bindgen
 
     private def exported?(name : String) : Bool
       return !@component if name == "_start"
+      return @component || @sockets if name.in?(ALLOCATION)
       name.starts_with?("__awsm") || !name.matches?(INTERNAL)
     end
 

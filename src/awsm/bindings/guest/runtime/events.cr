@@ -48,6 +48,11 @@ module Awsm::Bindings::Runtime
     # whether there was one.
     class_property poll : Proc(Bool)?
 
+    # Looks for what else the host has, and waits for that at most as long as it is told.
+    # Returns false at once if nothing waits for anything. This is only there if a program
+    # needs it.
+    class_property source : Proc(Time::Span?, Bool)?
+
     # How often fibers may let others go first before it is the host's turn.
     PATIENCE = 256
 
@@ -61,6 +66,7 @@ module Awsm::Bindings::Runtime
       return unless @@turns & 15 == 0
       fire
       @@poll.try(&.call)
+      @@source.try(&.call(Time::Span.zero))
     end
 
     private def self.timers : Array(Timer)
@@ -98,8 +104,9 @@ module Awsm::Bindings::Runtime
     # Waits until some fiber can run. Returns false if that will not happen.
     def self.wait : Bool
       return true if fire || @@poll.try(&.call)
-      time = next_time || return false
-      duration = time - Time.instant
+      duration = next_time.try { |time| time - Time.instant }
+      return true if @@source.try(&.call(duration))
+      return false unless duration
       Crystal::System::Thread.sleep(duration) if duration.positive?
       true
     end

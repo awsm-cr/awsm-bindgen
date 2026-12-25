@@ -45,6 +45,26 @@ class Observer
   end
 end
 
+# Has to be done by others.
+class Job
+  include Work::Job
+
+  class_property dropped = 0_u32
+  getter input : UInt32
+  getter output : UInt32?
+
+  def initialize(@input)
+  end
+
+  def complete(output : UInt32) : Nil
+    @output = output
+  end
+
+  def drop : Nil
+    Job.dropped += 1
+  end
+end
+
 class Crew
   include Work::Guest
 
@@ -199,6 +219,22 @@ class Crew
 
   def new_token(name : String) : Work::Token
     Token.new("#{name}!")
+  end
+
+  def jobs(count : UInt32) : Awsm::Bindings::Stream(Work::Job)
+    number = 0_u32
+    Awsm::Bindings::Stream(Work::Job).new do
+      Fiber.yield
+      [Job.new(number += 1).as(Work::Job)] if number < count
+    end
+  end
+
+  def finish(job : Work::Job) : UInt32
+    job.as(Job).output || 0_u32
+  end
+
+  def dropped_jobs : UInt32
+    Job.dropped
   end
 
   def weak(count : UInt32) : {UInt32, UInt32}
