@@ -16,6 +16,7 @@ private def program(functions : String) : Awsm::AST::Module
       (global $due (export "__awsm_due") (export "due") (mut i32) (i32.const 0))
       (global $sp (export "__stack_pointer") (mut i32) (i32.const 65536))
       (global (export "interruptions") (mut i32) (i32.const 0))
+      (global $held (export "__awsm_held") (mut i32) (i32.const 0))
       (tag $e (param i32))
       (table funcref (elem $double $throw $initializer))
       (func $switch (export "__awsm_switch"))
@@ -24,6 +25,7 @@ private def program(functions : String) : Awsm::AST::Module
       (func $allocates (export "__awsm_allocates"))
       (func $safepoint (export "__awsm_safepoint")
         (global.set $due (i32.const 0))
+        (br_if 0 (global.get $held))
         (call $collect))
       (func $once (export "__awsm_once") (param i32) (result i32)
         (call $log (i32.const 100))
@@ -334,6 +336,36 @@ describe Awsm::Bindgen::Interruption do
       WAT
   end
 
+  it "does not interrupt what leads to an exception" do
+    # Only the last loop is interrupted, from its second round on.
+    interruptions(<<-WAT, 0, 1, 5).should eq [0, 1, 5]
+      (func $message (param i32) (result i32)
+        (local $i i32)
+        (loop $again
+          (call $allocate)
+          (local.set $i (i32.add (local.get $i) (i32.const 1)))
+          (br_if $again (i32.lt_u (local.get $i) (i32.const 10))))
+        (call $log (local.get 0))
+        (i32.add (local.get 0) (local.get $i)))
+      (func $check (param i32) (result i32)
+        (block $fine
+          (br_if $fine (i32.eqz (i32.and (local.get 0) (i32.const 1))))
+          (throw $e (call $message (local.get 0))))
+        (local.get 0))
+      (func $rescue (param i32) (result i32)
+        (block $caught (result i32)
+          (try_table (result i32) (catch $e $caught) (call $check (local.get 0)))))
+      (func $test (param i32) (result i32)
+        (local $i i32) (local $sum i32)
+        (loop $again
+          (call $allocate)
+          (local.set $sum (i32.add (local.get $sum) (call $rescue (local.get $i))))
+          (local.set $i (i32.add (local.get $i) (i32.const 1)))
+          (br_if $again (i32.le_u (local.get $i) (local.get 0))))
+        (local.get $sum))
+      WAT
+  end
+
   it "interrupts loops in which exceptions are caught" do
     interruptions(<<-WAT, 1, 4).should eq [0, 3]
       (func $fail (param $n i32) (result i32)
@@ -426,6 +458,45 @@ describe Awsm::Bindgen::Interruption do
     instance.call("run", [Awsm::Value.i32(0x4320)])
     memory = instance.export?("memory").as(Awsm::Runtime::Memory)
     (0...16).map { |i| memory.read(Int32, 1024 + i * 4) }.should contain 0x4320
+  end
+
+  it "tells variables with the address after an object from others" do
+    saved = ->(change : String) do
+      mod = program(<<-WAT)
+        (func $test (param $pointer i32) (result i32)
+          (local $i i32) (local $address i32)
+          (local.set $i (call $double (i32.const 0)))
+          (local.set $address #{change})
+          (drop (call $double (i32.const 1)))
+          (i32.load (local.get $address)))
+        WAT
+      Awsm::Bindgen::Interruption.apply(mod)
+      instance = Awsm::Runtime::ModuleInstance.new(Awsm::Runtime::Store.new, mod, Awsm::Runtime::Linker.new.tap(&.define("env", "log", ->(value : Int32) { nil })))
+      instance.call("run", [Awsm::Value.i32(0x4320)])
+      memory = instance.export?("memory").as(Awsm::Runtime::Memory)
+      (0...16).map { |i| memory.read(Int32, 1024 + i * 4) }
+    end
+    saved.call("(i32.add (local.get $pointer) (local.get $i))").should contain 0x431f
+    saved.call("(local.tee $address (local.get $pointer)) (drop (i32.load (i32.sub (local.get $address) (local.get $i))))").should contain 0x431f
+    saved.call("(local.get $pointer)").should_not contain 0x431f
+  end
+
+  it "says where constant data ends" do
+    constants = ->(names : String, data : String) do
+      mod = program(%[(global (export "constants") (export "__awsm_constants") (mut i32) (i32.const 0)) (func $test (param i32) (result i32) (local.get 0)) #{data}])
+      mod.custom_sections << Awsm::AST::CustomSection.new("name", names.to_slice)
+      Awsm::Bindgen::Interruption.apply(mod)
+      instance = Awsm::Runtime::ModuleInstance.new(Awsm::Runtime::Store.new, mod, Awsm::Runtime::Linker.new.tap(&.define("env", "log", ->(value : Int32) { nil })))
+      instance.export?("constants").as(Awsm::Runtime::Global).value.as_i32
+    end
+    names = "\u{9}\u{11}\u{2}\u{0}\u{7}.rodata\u{1}\u{5}.data"
+    first = %[(data (i32.const 2048) "abcde")]
+    second = %[(data (i32.const 2056) "f")]
+    constants.call(names, first + second).should eq 2053
+    # Nothing is known without names, or if there is something else before it.
+    constants.call("", first + second).should eq 0
+    constants.call(names[0, 5], first + second).should eq 0
+    constants.call(names, second + first).should eq 0
   end
 
   it "does not accept programs that are not valid" do

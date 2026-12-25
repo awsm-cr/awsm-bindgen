@@ -14,12 +14,15 @@ module Awsm::Bindgen
   # * `__awsm_switch` and `__awsm_collect` interrupt everything up to the closest
   #   caller that uses `__awsm_boundary`, to run another fiber or to collect
   #   garbage. That caller can continue it by calling the same function again.
+  # * `__awsm_quiet` is the same for callers that do not let anything interrupt what they
+  #   call, so that this needs no safepoints because of them.
   # * `__awsm_allocates` is used by functions that allocate memory for an object.
   # * `__awsm_safepoint` is called every now and then while a program allocates, if
   #   `__awsm_due` is not 0, and may collect garbage. It is not a marker like the others,
   #   but `Program` adds the calls.
   # * `__awsm_once` runs an initializer, and `__awsm_once_uninterrupted` does the same
   #   for functions that cannot be interrupted.
+  # * `__awsm_held` is not 0 while garbage must not be collected.
   # * `__awsm_overflow` is called when a stack is too small.
   #
   # Only functions that may be interrupted change. See `Program` for which these are.
@@ -38,10 +41,12 @@ module Awsm::Bindgen
     private RUNTIME = "__awsm_boundary"
 
     private STATE         = "__awsm_state"
+    private CONSTANTS     = "__awsm_constants"
+    private HELD          = "__awsm_held"
     private STACK_POINTER = "__stack_pointer"
 
     # What the linker has to export.
-    EXPORTS = {"__awsm_state", "__awsm_frames", "__awsm_limit", "__awsm_due", STACK_POINTER}
+    EXPORTS = {"__awsm_state", "__awsm_frames", "__awsm_limit", "__awsm_due", CONSTANTS, HELD, STACK_POINTER}
 
     private alias Instruction = AST::Instruction
     private alias Op = AST::Opcode
@@ -61,6 +66,14 @@ module Awsm::Bindgen
       @globals = Globals.new(global(STATE), global("__awsm_frames"), global("__awsm_limit"), global("__awsm_due"), global(STACK_POINTER), export("__awsm_overflow", :function))
     end
 
+    # Tells the garbage collector where constant data ends.
+    private def tell_constants : Nil
+      export = @module.exports.find(&.name.== CONSTANTS) || return
+      index = export.index - @module.import_global_count
+      value = [AST::I32ConstInstruction.new(Constants.end(@module).to_i32!)] of Instruction
+      @module.globals[index] = AST::Global.new(@module.globals[index].global_type, value)
+    end
+
     private def global(name : String) : UInt32
       export(name, :global)
     end
@@ -70,13 +83,14 @@ module Awsm::Bindgen
     end
 
     protected def apply : Nil
-      program = Program.new(@module, @globals.due)
+      tell_constants
+      program = Program.new(@module, @globals.due, @module.exports.find(&.name.== HELD).try(&.index))
       imports = @module.import_func_count
       loops = [] of AST::Function
       first = imports + @module.functions.size
       @module.functions.map_with_index! do |function, i|
         index = imports + i
-        function = AST::Function.new(function.type_idx, function.locals, program.body(index))
+        function = AST::Function.new(function.type_idx, function.locals + program.added(index), program.body(index))
         calls = program.interruptible_calls(index)
         unless calls.empty?
           count = loops.size

@@ -1,18 +1,25 @@
 module Awsm::Bindgen
   class Interruption
     # :nodoc:
-    # Finds variables of a function that may have an address before the object that it
+    # Finds variables of a function that may have an address outside of the object that it
     # was calculated from.
     #
-    # The garbage collector keeps an object if there is an address of any of its bytes,
-    # or of what is right after it. But if a program uses `pointer[i - 1]`, the optimizer
-    # may calculate `pointer - size` once, and not need `pointer` afterwards.
+    # The garbage collector keeps an object if there is an address of any of its bytes.
+    # But if a program uses `pointer[i - 1]`, the optimizer may calculate `pointer - size`
+    # once, and not need `pointer` afterwards. A loop that goes backwards may only have
+    # the address after an object.
     #
     # So if something negative was added to a variable, and it may be used as an
-    # address, there is a distance to where the object may be. This is a guess: if it was
-    # no address, looking there does no harm.
+    # address, there is a distance to where the object may be. If something else was added,
+    # or if the variable is where to go back from, the object may end right before it.
+    # Nothing like that is known about others, and looking there in any case would keep
+    # the neighbors of everything that is in use. This is a guess: if it was no address,
+    # looking there does no harm.
     class Origins
       private alias Op = AST::Opcode
+
+      # The distance from the address after an object.
+      private END = Set{-1}
 
       # Larger distances are not from an index that is a bit off.
       private MAX_DISTANCE = 65536
@@ -31,6 +38,9 @@ module Awsm::Bindgen
       # Variables that may be used as addresses.
       @addresses = Set(UInt32).new
 
+      # Variables that something is subtracted from.
+      @ends = Set(UInt32).new
+
       # What is on the stack before some instructions.
       @operands = {} of UInt64 => Array(Value)
 
@@ -42,6 +52,7 @@ module Awsm::Bindgen
                      @heights : Array(Int32), @places : Set(UInt64))
         visit(body)
         raise BuildError.new("BUG: instructions were not visited") unless @position == @heights.size
+        @ends.each { |local| @locals[local] = (@locals[local]? || Value.new) + Value.new(END) }
         find_addresses
         spread_distances
       end
@@ -114,11 +125,20 @@ module Awsm::Bindgen
           right, left = pop(stack), pop(stack)
           left, right = right, left if left.constant
           distance = right.constant.try { |constant| 0 &- constant }
-          stack << left + (distance && 0 < distance <= MAX_DISTANCE ? Value.new(Set{distance}) : right)
+          if distance && 0 < distance <= MAX_DISTANCE
+            @ends.concat(left.locals)
+            stack << left + Value.new(Set{distance})
+          else
+            stack << left + right + Value.new(END)
+          end
         when .select?
           pop(stack)
           stack << pop(stack) + pop(stack)
-        when .i32_shl?, .i32_mul?, .i32_and?, .i32_sub?
+        when .i32_sub?
+          pop(stack)
+          @ends.concat(pop(stack).locals)
+          stack << Value.new
+        when .i32_shl?, .i32_mul?, .i32_and?
           # An address is not what these are for.
           2.times { pop(stack) }
           stack << Value.new

@@ -75,6 +75,7 @@ class Writer
         (global $due (export "__awsm_due") (mut i32) (i32.const 0))
         (global $sp (export "__stack_pointer") (mut i32) (i32.const 0x400000))
         (global $interruptions (export "interruptions") (mut i32) (i32.const 0))
+        (global $held (export "__awsm_held") (mut i32) (i32.const 0))
         ;; Nothing runs forever, and functions do not call each other too often.
         (global $fuel (mut i32) (i32.const 1500))
         (tag $e (param i32))
@@ -86,6 +87,10 @@ class Writer
         ;; Garbage is collected at every safepoint after something was allocated.
         (func $safepoint (export "__awsm_safepoint")
           (global.set $due (i32.const 0))
+          (call $garbage))
+        ;; Garbage has to wait during calls that lead to an exception.
+        (func $garbage
+          (br_if 0 (global.get $held))
           (call $collect))
         (func $overflow (export "__awsm_overflow") (unreachable))
         (func $allocate
@@ -110,6 +115,8 @@ class Writer
                   (global.set $state (i32.const 1))
                   (global.set $due (i32.const 1))
                   (br $again)))
+              ;; Nothing may be left of what waited for an exception.
+              (call $log (global.get $held))
               (return (local.get $result)))
             (unreachable))
           (call $log)
@@ -161,7 +168,7 @@ class Writer
     case choice
     when 0, 1 then set
     when 2    then @output << "(call $switch)\n"
-    when 3    then @output << (@random.rand(4) == 0 ? "(call $collect)\n" : "(call $allocate)\n")
+    when 3    then @output << (@random.rand(4) == 0 ? "(call $garbage)\n" : "(call $allocate)\n")
     when 4
       type = TYPES.sample(@random)
       @output << log(type, expression(type, 2)) << '\n'

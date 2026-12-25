@@ -52,7 +52,7 @@ module Awsm::Bindings
           if Machine.interrupted?
             @@interruptible = false
             Machine.state = 0
-            continue_main
+            clear_stack(Machine.stack_pointer, Machine.frames) if continue_main(Machine.stack_pointer)
             Machine.continue
           else
             finish(outer)
@@ -101,7 +101,7 @@ module Awsm::Bindings
     # host may call while others are not complete, for example.
     @[AlwaysInline]
     def self.uninterrupted(& : -> T) : T forall T
-      __awsm_boundary
+      __awsm_quiet
       @@interruptible, interruptible = false, @@interruptible
       begin
         yield
@@ -128,24 +128,32 @@ module Awsm::Bindings
       start == 0 ? MAIN_STACK_START : start
     end
 
-    # Lets the main fiber continue where it was interrupted, as soon as possible.
+    # Lets the main fiber continue where it was interrupted, as soon as possible. Returns
+    # whether garbage was collected.
     @[NoInline]
-    private def self.continue_main : Nil
+    private def self.continue_main(stack_top : UInt32) : Bool
       __awsm_boundary
       main = Thread.current.main_fiber
-      pause_machine(main)
+      pause_machine(main, stack_top)
       collecting = @@collecting
       after_interruption
       run_until(main) unless collecting
       resume_machine(main)
+      collecting
     end
 
-    private def self.pause_machine(fiber : Fiber) : Nil
+    # `stack_top` is where the stack was when the functions were left. What the callers of
+    # this have below must not count as part of it: there is only what was left behind
+    # by other functions, and that would keep garbage alive.
+    private def self.pause_machine(fiber : Fiber, stack_top : UInt32) : Nil
       @@interruptible = false
+      # An exception may have left that behind, but what held it would not have been
+      # interrupted.
+      Machine.held = 0
       # What runs next has another stack.
       Machine.limit = 0_u32
       fiber.awsm_context.value.frames = Machine.frames
-      fiber.awsm_context.value.stack_top = Pointer(Void).new(Machine.stack_pointer.to_u64!)
+      fiber.awsm_context.value.stack_top = Pointer(Void).new(stack_top.to_u64!)
     end
 
     private def self.resume_machine(fiber : Fiber) : Nil
@@ -231,8 +239,9 @@ module Awsm::Bindings
         Machine.stack_pointer = fiber.awsm_context.value.stack_top.address.to_u32!
         Machine.continue unless Machine.frames == stack_start(fiber)
         run_fiber(fiber)
+        stack_top = Machine.stack_pointer
         Machine.state = 0
-        pause_machine(fiber)
+        pause_machine(fiber, stack_top)
         Machine.stack_pointer = stack_pointer
         collecting = @@collecting
         after_interruption
@@ -256,7 +265,26 @@ module Awsm::Bindings
       return unless @@collecting
       @@collecting = false
       Collector.run
+      Fiber.unsafe_each { |fiber| clear_stack(fiber) }
       run_finalizers if Collector.finalizers?
+    end
+
+    # How much of an unused stack is cleared.
+    private CLEARED = 8192_u32
+
+    # Functions do not always write to all of their part of the stack before they are
+    # interrupted. What others left there would look like references. The main fiber does
+    # this itself, as this very code uses the same stack.
+    private def self.clear_stack(fiber : Fiber) : Nil
+      return if fiber.dead? || fiber == Thread.current.main_fiber
+      clear_stack(fiber.awsm_context.value.stack_top.address.to_u32!, fiber.awsm_context.value.frames)
+    end
+
+    # `limit` is where saved variables end.
+    @[NoInline]
+    private def self.clear_stack(stack_top : UInt32, limit : UInt32) : Nil
+      size = Math.min(CLEARED, stack_top &- limit)
+      Pointer(UInt8).new((stack_top &- size).to_u64!).clear(size)
     end
 
     # Finalizers have a fiber of their own. The one that was interrupted goes on

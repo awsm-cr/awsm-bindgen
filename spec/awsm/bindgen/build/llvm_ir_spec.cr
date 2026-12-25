@@ -51,6 +51,22 @@ describe Awsm::Bindgen::LLVMIR do
     ir.should contain "define internal void @other() {\n  call void @__crystal_raise(ptr null)"
   end
 
+  it "puts the variables of the garbage collector between two others" do
+    rewrite(<<-IR).lines.first(5).should eq <<-IR.lines
+      @__awsm_own_start = external global i8
+      @"Awsm::Bindings::Runtime::Heap::size" = internal global i64 0
+      @"Awsm::Bindings::Runtime::Heap:Module:type_id" = internal constant i32 1
+      @"Awsm::Bindings::Runtime::finalizer" = global ptr null
+      @__awsm_own_end = external global i8
+      IR
+      @"Awsm::Bindings::Runtime::Heap:Module:type_id" = internal constant i32 1
+      @"Awsm::Bindings::Runtime::finalizer" = global ptr null
+      @__awsm_own_start = global i32 0
+      @"Awsm::Bindings::Runtime::Heap::size" = internal global i64 0
+      @__awsm_own_end = global i32 0
+      IR
+  end
+
   it "only exports what the host calls" do
     attributes = {"_start", "main", "__crystal_malloc64", "cabi_realloc", "a:b/c#f"}.map { |name| %(attributes #1 = { uwtable "wasm-export-name"="#{name}" }) }.join('\n')
     rewrite(attributes).scan(/-name"="([^"]*)"/).map(&.[1]).should eq ["_start", "cabi_realloc", "a:b/c#f"]

@@ -16,6 +16,9 @@ module Awsm::Bindgen
     # What is allocated before an exception is raised counts where that is caught, as
     # it cannot go on without that. Otherwise, everything that may raise would allocate.
     #
+    # Work that leads to an exception in any case, like putting its message together, is not
+    # a reason either: garbage has to wait during that (see `Holds`).
+    #
     # Initializers of constants and class variables run once, but functions that use
     # these do not know when. So their calls of `__awsm_once` do not make them
     # interruptible. If nothing else does, they call `__awsm_once_uninterrupted`.
@@ -33,6 +36,7 @@ module Awsm::Bindgen
       private COLLECT   = "__awsm_collect"
       private SAFEPOINT = "__awsm_safepoint"
       private BOUNDARY  = "__awsm_boundary"
+      private QUIET     = "__awsm_quiet"
       private ONCE      = "__awsm_once"
       private QUIETLY   = "__awsm_once_uninterrupted"
       private ALLOCATES = "__awsm_allocates"
@@ -45,8 +49,12 @@ module Awsm::Bindgen
         # The index of the block that a call is in.
         getter places : Array(Int32)
 
+        # Variables that were added to those that it had.
+        property added = [] of ::Awsm::Types::ValueType
+
         # What it says about itself. See `Interruption`.
         property? boundary = false
+        property? quiet = false
         property? allocates = false
 
         # `locals` is the number of its variables.
@@ -58,9 +66,21 @@ module Awsm::Bindgen
           end
         end
 
-        # The same function with other code.
-        def with(body : AST::Expression) : Function
-          Function.new(body, @locals)
+        # The same function with other code, and more variables.
+        def with(body : AST::Expression, added = [] of ::Awsm::Types::ValueType) : Function
+          function = Function.new(body, @locals + added.size)
+          function.boundary = boundary?
+          function.quiet = quiet?
+          function.allocates = allocates?
+          function.added = @added + added
+          function
+        end
+
+        getter locals
+
+        # The number of the call that is only made on the way to an exception.
+        def doomed?(call : Int32) : Bool
+          @flow.doomed[@places[call]]
         end
       end
 
@@ -79,8 +99,12 @@ module Awsm::Bindgen
       # Why each function may be interrupted.
       @kinds : Array(Kind)
 
-      # `due` is the global variable that is not 0 when safepoints have something to do.
-      def initialize(@module : AST::Module, @due : UInt32)
+      # Calls during which no garbage is collected.
+      @held = Set(UInt64).new
+
+      # `due` is the global variable that is not 0 when safepoints have something to do, and
+      # `held` the one that is not 0 while garbage must not be collected, if there is one.
+      def initialize(@module : AST::Module, @due : UInt32, @hold : UInt32? = nil)
         @imports = @module.import_func_count
         @types = AST::IndexSpaces.new(@module).functions
         @exports = @module.exports.select(&.kind.function?).to_h { |export| {export.name, export.index} }
@@ -93,6 +117,12 @@ module Awsm::Bindgen
         @exports[COLLECT]?.try { |leaf| collecting << leaf }
         spread(:switch, [@exports[SWITCH]?].compact)
         spread(:collect, collecting)
+        @hold.try { |hold| hold(hold) }
+      end
+
+      # The variables that were added to a function.
+      def added(index : UInt32) : Array(::Awsm::Types::ValueType)
+        @functions[index - @imports].added
       end
 
       def body(index : UInt32) : AST::Expression
@@ -113,14 +143,14 @@ module Awsm::Bindgen
 
       # Whether calls of a function only say something about the caller.
       def marker?(index : UInt32) : Bool
-        {BOUNDARY, ALLOCATES}.any? { |marker| index == @exports[marker]? }
+        {BOUNDARY, QUIET, ALLOCATES}.any? { |marker| index == @exports[marker]? }
       end
 
       # The calls in a function that can be interrupted, by their index.
       def interruptible_calls(index : UInt32) : Set(Int32)
         calls = Set(Int32).new
         return calls if @kinds[index].none?
-        flow(index).calls.each_with_index { |call, i| calls << i if targets(call).any? { |target| !@kinds[target].none? } }
+        flow(index).calls.each_with_index { |call, i| calls << i if !@held.includes?(call.object_id) && targets(call).any? { |target| !@kinds[target].none? } }
         calls
       end
 
@@ -172,7 +202,9 @@ module Awsm::Bindgen
       end
 
       private def mark : Nil
-        each_caller(BOUNDARY, &.boundary=(true))
+        # What a boundary calls may be started again and again, unless it is quiet.
+        each_caller(QUIET) { |function| function.boundary = function.quiet = true }
+        each_caller(BOUNDARY) { |function| function.boundary = true; function.quiet = false }
         each_caller(ALLOCATES, &.allocates=(true))
       end
 
@@ -224,7 +256,7 @@ module Awsm::Bindgen
         # Initializers allocate only once.
         @exports[ONCE]?.try { |index| allocating.delete(index) }
         each_leading_to(allocating.to_a) do |caller, function, call|
-          next if function.boundary? || caller == @exports[ONCE]? || function.flow.doomed[function.places[call]]
+          next if function.boundary? || caller == @exports[ONCE]? || function.doomed?(call)
           allocating.add?(caller)
         end
         allocating
@@ -238,7 +270,7 @@ module Awsm::Bindgen
           next [] of UInt32 if function.allocates?
           found = Set(UInt32).new
           function.flow.calls.each_with_index do |call, number|
-            next if function.flow.doomed[function.places[number]]
+            next if function.doomed?(number)
             targets(call).each { |target| found << target if allocating.includes?(target) }
           end
           found.to_a
@@ -248,7 +280,12 @@ module Awsm::Bindgen
       # The host can start these again and again.
       private def started_by_runtime : Set(UInt32)
         started = Set(UInt32).new
-        @functions.each { |function| function.flow.calls.each { |call| started.concat(targets(call)) } if function.boundary? }
+        @functions.each do |function|
+          next if !function.boundary? || function.quiet?
+          function.flow.calls.each_with_index do |call, number|
+            started.concat(targets(call)) unless function.doomed?(number)
+          end
+        end
         started
       end
 
@@ -279,12 +316,41 @@ module Awsm::Bindgen
       # Marks the given functions and all that lead to one of them.
       private def spread(kind : Kind, functions : Array(UInt32)) : Nil
         functions.each { |index| @kinds[index] |= kind }
-        each_leading_to(functions) do |caller, function|
-          next if @kinds[caller].includes?(kind) || function.boundary?
+        each_leading_to(functions) do |caller, function, call|
+          next if @kinds[caller].includes?(kind) || function.boundary? || kind.collect? && holds?(function, call)
           # Memory is allocated anywhere, also where nothing is prepared.
           raise BuildError.new("BUG: allocating memory can be interrupted") if function.allocates?
           @kinds[caller] |= kind
         end
+      end
+
+      # Whether garbage has to wait during a call.
+      private def holds?(function : Function, call : Int32) : Bool
+        return false unless @hold && function.doomed?(call)
+        targets(function.flow.calls[call]).none? { |target| @kinds[target].switch? }
+      end
+
+      # Lets garbage wait during calls that do not make the caller interruptible.
+      private def hold(global : UInt32) : Nil
+        @functions.map! do |function|
+          next function if function.boundary?
+          calls = Set(UInt64).new
+          function.flow.calls.each_with_index do |call, i|
+            calls << call.object_id if targets(call).any? { |target| @kinds[target].collect? } && holds?(function, i)
+          end
+          rescues = function.flow.catches.any? { |block| !function.flow.doomed[block] }
+          next function unless rescues || !calls.empty?
+          holds = Holds.new(global, function.locals)
+          body = holds.hold(function.body, calls)
+          body = holds.restore(body, starts_with_safepoint?(body) ? 1 : 0) if rescues
+          @held.concat(calls)
+          function.with(body, holds.locals)
+        end
+      end
+
+      private def starts_with_safepoint?(body : AST::Expression) : Bool
+        first = body.first?
+        first.is_a?(AST::BlockInstruction) && safepoint?(first.body)
       end
 
       # Yields the callers of functions, and continues with those for which the block

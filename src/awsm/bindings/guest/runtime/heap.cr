@@ -42,7 +42,7 @@ module Awsm::Bindings::Runtime
     private MIN_THRESHOLD = {% if bytes = flag?(:gc_stress) %}
                               {{ (bytes == true ? 4096 : bytes).id }}_u32
                             {% else %}
-                              2097152_u32
+                              4194304_u32
                             {% end %}
 
     struct Block
@@ -53,7 +53,7 @@ module Awsm::Bindings::Runtime
       # The size of an object, or 0 for memory that is not in use.
       property size : UInt32
 
-      # How many objects fit in, and 2³² divided by their size.
+      # How many objects fit in, and 2³² divided by their size, or 0 if there is only one.
       property count : UInt32
       property inverse : UInt32
 
@@ -87,7 +87,7 @@ module Awsm::Bindings::Runtime
       end
 
       def prepare(@size : UInt32, @count : UInt32, @atomic : Bool) : Nil
-        @inverse = UInt32::MAX.unsafe_div(size) &+ 1
+        @inverse = @count == 1 ? 0_u32 : UInt32::MAX.unsafe_div(size) &+ 1
         @next = Pointer(Block).null
         clear
       end
@@ -101,7 +101,6 @@ module Awsm::Bindings::Runtime
       # The number of the object that an address is in.
       @[AlwaysInline]
       def index(address : UInt32) : UInt32
-        return 0_u32 if @count == 1
         (((address &- @start).to_u64! &* @inverse) >> 32).to_u32!
       end
 
@@ -286,7 +285,12 @@ module Awsm::Bindings::Runtime
     # Returns null if there is no more.
     private def self.take(units : UInt32) : Block*
       block = find(units)
-      block = find(units) if block.null? && grow(units)
+      # There may be parts of new memory that are not used.
+      attempts = 4
+      while block.null? && attempts > 0 && grow(units)
+        block = find(units)
+        attempts &-= 1
+      end
       block
     end
 
@@ -358,11 +362,21 @@ module Awsm::Bindings::Runtime
       end
       # The very last address is the end of nothing.
       return false if old.to_u32! &+ growth > 0xffff_u32
-      block = add(old.to_u32! << PAGE_BITS, growth << 2, true)
-      block.value.next = @@free
-      @@free = block
+      start = old.to_u32! << PAGE_BITS
+      last = start &+ (growth << PAGE_BITS)
+      while start < last
+        # Nothing refers to new memory. If it looks like that, it always will: the C
+        # library knows where memory ended before, for example.
+        used = Collector.mentioned(start, last) & ~(UNIT &- 1)
+        if used > start
+          block = add(start, (used &- start) >> UNIT_BITS, true)
+          block.value.next = @@free
+          @@free = block
+        end
+        start = used &+ UNIT
+      end
       @@size &+= growth.to_u64! << PAGE_BITS
-      first = block.value.start >> UNIT_BITS
+      first = old.to_u32! << (PAGE_BITS - UNIT_BITS)
       @@first = first if first < @@first
       @@last = first &+ (growth << 2) if first &+ (growth << 2) > @@last
       true

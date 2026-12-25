@@ -49,17 +49,26 @@ class Fiber
   end
 
   # :nodoc:
-  # Yields the start and end of each part of the stack that is in use, while the
-  # fiber is not running.
-  def each_stack_part(& : UInt32, UInt32 ->) : Nil
-    return if dead?
-    yield Awsm::Bindings::Runtime.stack_start(self), @context.frames
-    yield @context.stack_top.address.to_u32!, @stack.bottom.address.to_u32!
+  # The start and end of the variables that were saved when it was interrupted.
+  def saved_part : {UInt32, UInt32}
+    {Awsm::Bindings::Runtime.stack_start(self), @context.frames}
+  end
+
+  # :nodoc:
+  # The start and end of the stack that is in use, while the fiber is not running.
+  def stack_part : {UInt32, UInt32}
+    {@context.stack_top.address.to_u32!, @stack.bottom.address.to_u32!}
   end
 end
 
 # :nodoc:
 class Crystal::Scheduler
+  # This may need a larger buffer, but does not leave any garbage behind.
+  @[NoInline]
+  def self.enqueue(fiber : Fiber) : Nil
+    Awsm::Bindings::Runtime.uninterrupted { Thread.current.scheduler.enqueue(fiber) }
+  end
+
   protected def reschedule : Nil
     Awsm::Bindings::Runtime.fail_stuck unless awsm_reschedule
   end
@@ -135,4 +144,30 @@ end
 @[NoInline]
 fun __awsm_once_uninterrupted(flag : Bool*, initializer : Void*) : Nil
   Awsm::Bindings::Runtime.uninterrupted { __awsm_once(flag, initializer) }
+end
+
+# :nodoc:
+module Crystal::System::Thread
+  # Called by all that has to do with fibers, but the first call is long before anything
+  # is interrupted.
+  def self.current_thread : ::Thread
+    @@current_thread || awsm_first_thread
+  end
+
+  @[NoInline]
+  private def self.awsm_first_thread : ::Thread
+    Awsm::Bindings::Runtime.uninterrupted { @@current_thread ||= ::Thread.new }
+  end
+end
+
+class Thread
+  # :nodoc:
+  def scheduler : Crystal::Scheduler
+    @scheduler || awsm_scheduler
+  end
+
+  @[NoInline]
+  private def awsm_scheduler : Crystal::Scheduler
+    Awsm::Bindings::Runtime.uninterrupted { @scheduler ||= Crystal::Scheduler.new(self) }
+  end
 end

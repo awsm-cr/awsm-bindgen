@@ -54,7 +54,7 @@ module Awsm::Bindgen
       declare i32 @llvm.wasm.get.ehselector(token)
       module asm ".tagtype __cpp_exception i32\\0A.globl __cpp_exception\\0A__cpp_exception:"
       module asm ".globaltype __stack_pointer, i32"
-      #{%w(state frames limit due).join('\n') { |name| %(module asm ".globaltype __awsm_#{name}, i32\\0A.globl __awsm_#{name}\\0A__awsm_#{name}:") }}
+      #{%w(state frames limit due constants held).join('\n') { |name| %(module asm ".globaltype __awsm_#{name}, i32\\0A.globl __awsm_#{name}\\0A__awsm_#{name}:") }}
       IR
 
     # Functions that Crystal exports although only the program itself calls them.
@@ -64,6 +64,12 @@ module Awsm::Bindgen
     private NAME   = /(?:"[^"]*"|[\w.$-]+)/
     private LABEL  = /\A(#{NAME}):/
     private PAD    = /\A\s+(%#{NAME}) = landingpad (.+?)(?:, !dbg .*)?\z/
+
+    # Variables of the garbage collector. What is in them may look like addresses of
+    # objects. It does not have to look there, so they are put between two others.
+    private OWN = /\A@"Awsm::Bindings::Runtime::(?:Heap|Collector)::[^"]*" = .*\bglobal /
+
+    @own = [] of String
 
     # The lines of a function, and labels that stand for others since a landing pad
     # was replaced.
@@ -92,12 +98,24 @@ module Awsm::Bindgen
           @function << line
           @label = ""
           inside = true
+        elsif line.matches?(OWN)
+          @own << line
+        elsif line.starts_with?("@__awsm_own_")
+          # Declarations of the two, which are defined at the end.
         else
           line = line.sub(EXPORT) { |text| exported?($1) ? text : "" } if line.starts_with?("attributes ")
           @output.puts line
         end
       end
+      write_own unless @own.empty?
       @output.puts DECLARATIONS
+    end
+
+    # Data stays in this order.
+    private def write_own : Nil
+      @output.puts "@__awsm_own_start = global i32 0"
+      @own.each { |line| @output.puts line }
+      @output.puts "@__awsm_own_end = global i32 0"
     end
 
     private def exported?(name : String) : Bool

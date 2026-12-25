@@ -29,7 +29,7 @@ module GC
   # to interrupt functions because of what they write to a growing buffer.
   @[NoInline]
   def self.realloc(pointer : Void*, size : LibC::SizeT) : Void*
-    __awsm_boundary
+    __awsm_quiet
     return malloc(size) if pointer.null?
     heap = Awsm::Bindings::Runtime::Heap
     block = heap.object_block(pointer.address.to_u32!)
@@ -53,7 +53,7 @@ module GC
   @[NoInline]
   def self.oom(size : LibC::SizeT) : NoReturn
     # Nothing can be interrupted here.
-    __awsm_boundary
+    __awsm_quiet
     Awsm::Bindings::Runtime.interruptible = false
     Crystal::System.print_error "Out of memory: failed to allocate %llu bytes\n", size.to_u64!
     LibC.exit(1)

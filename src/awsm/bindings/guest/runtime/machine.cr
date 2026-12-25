@@ -21,6 +21,12 @@ end
 
 # :nodoc:
 @[NoInline]
+fun __awsm_quiet : Nil
+  asm("nop\nnop\nnop" ::: "memory" : "volatile")
+end
+
+# :nodoc:
+@[NoInline]
 fun __awsm_allocates : Nil
   asm("nop\nnop\nnop\nnop" ::: "memory" : "volatile")
 end
@@ -46,12 +52,14 @@ end
 
 module Awsm::Bindings::Runtime
   # :nodoc:
-  # What functions that can be interrupted have in common with those that run them.
+  # What functions that can be interrupted have in common with those that run them. There
+  # is also where constant data ends, or 0 if `awsm-bindgen build` does not know that, and
+  # whether something runs during which no garbage can be collected.
   module Machine
     # While functions are being left.
     LEAVING = -1
 
-    {% for name, type in {state: Int32, frames: UInt32, limit: UInt32, due: Int32} %}
+    {% for name, type in {state: Int32, frames: UInt32, limit: UInt32, due: Int32, constants: UInt32, held: Int32} %}
       @[AlwaysInline]
       def self.{{name}} : {{type}}
         value = uninitialized {{type}}

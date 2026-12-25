@@ -46,3 +46,51 @@ module Crystal::System::File
     raise ::File::Error.from_errno("Error deleting file", file: path)
   end
 end
+
+# :nodoc:
+struct Crystal::FdLock
+  # :nodoc:
+  # Files and the console never let other fibers run: WASI has only calls that return
+  # when they are done. So nothing is ever locked. If it were, all functions that read or
+  # write something would have to be interruptible.
+  @[AlwaysInline]
+  def awsm_check : Nil
+    awsm_fail if closed?
+  end
+
+  @[NoInline]
+  private def awsm_fail : NoReturn
+    raise IO::Error.new("Closed")
+  end
+
+  # :nodoc:
+  # Closes it, unless something refers to it. Returns false if it was closed already.
+  def awsm_close? : Bool
+    return false if closed?
+    @m.set(CLOSED)
+    true
+  end
+end
+
+class IO::FileDescriptor
+  private def unbuffered_read(slice : Bytes) : Int32
+    @fd_lock.awsm_check
+    system_read(slice)
+  end
+
+  private def unbuffered_write(slice : Bytes) : Nil
+    @fd_lock.awsm_check
+    until slice.empty?
+      slice += system_write(slice)
+    end
+  rescue error : IO::Error
+    raise error unless error.os_error == Errno::EPIPE && exit_on_broken_pipe?
+    LibC.exit 141
+  end
+
+  private def unbuffered_close : Nil
+    return if @closed
+    @closed = true
+    event_loop.close(self) if @fd_lock.awsm_close?
+  end
+end
