@@ -126,7 +126,7 @@ module Awsm::Bindgen
     # Converts a core value to the type that the cases of a variant share.
     private def widen(value : String, from : Core, to : Core) : String
       return value if from == to
-      value = "#{value}.unsafe_as(#{from.f64? ? "Int64" : "Int32"})" if from.f32? || from.f64?
+      value = "#{value}.unsafe_as(#{@types.external(from.f64? ? "Int64" : "Int32")})" if from.f32? || from.f64?
       to.i64? && !from.f64? ? "#{value}.to_u32!.to_i64!" : value
     end
 
@@ -134,7 +134,7 @@ module Awsm::Bindgen
     private def narrow(value : String, from : Core, to : Core) : String
       return value if from == to
       value = "#{value}.to_i32!" if from.i64? && !to.f64?
-      to.f32? || to.f64? ? "#{value}.unsafe_as(#{to.f64? ? "Float64" : "Float32"})" : value
+      to.f32? || to.f64? ? "#{value}.unsafe_as(#{@types.external(to.f64? ? "Float64" : "Float32")})" : value
     end
 
     private def zero(core : Core) : String

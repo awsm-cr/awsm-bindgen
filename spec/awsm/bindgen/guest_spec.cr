@@ -54,6 +54,41 @@ describe "Awsm::Bindgen for guests" do
     code.should contain "def handle_ : Nil"
   end
 
+  it "tells its core functions from types with the names of core types" do
+    code = generate(<<-WIT)
+      package a:b;
+      interface i { enum choice { one } }
+      world w {
+        use i.{choice as int32};
+        import f: func(text: string) -> int32;
+        import g: func(value: result<f32, u32>);
+      }
+      WIT
+    code.should contain ".unsafe_as(::Int32)"
+    code.should contain %(fun f0 = "$root!f"(p0 : ::Int32, p1 : ::Int32) : ::Int32)
+  end
+
+  it "tells annotations from types with their names" do
+    code = generate("package a:b; interface i { record link { a: u8 } flags %flags { a } f: func(); } world w { import i; }")
+    code.should contain %(@[::Link(wasm_import_module: "a:b/i")])
+    code.should contain "@[::Flags]"
+  end
+
+  it "passes streams and futures that have a name" do
+    code = generate(<<-WIT)
+      package a:b;
+      interface i {
+        type numbers = stream<f64>;
+        type later = future<numbers>;
+        f: func(a: later, b: stream<u8>);
+      }
+      world w { import i; export i; }
+      WIT
+    code.should_not contain "no function uses this type"
+    # The builtins count streams and futures from the inside out.
+    ["[stream-new-0]f", "[future-new-1]f", "[stream-new-2]f"].each { |name| code.should contain "a:b/i!#{name}" }
+  end
+
   it "names what is linked after both the module and the direction" do
     code = generate("package a:b; world w { import f: func(); import i; export f: func(); export i; } interface i { f: func(); }")
     ["$root!f", "$root#f", "a:b/i!f", "a:b/i#f"].each { |name| code.should contain name.inspect }

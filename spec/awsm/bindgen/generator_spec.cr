@@ -35,6 +35,23 @@ describe Awsm::Bindgen do
     code.should contain "getter z : Exports::X::YV1_0_0::Z"
   end
 
+  it "aligns flags whatever their documentation is" do
+    code = generate("package a:b;\ninterface i {\nflags f { a, b, c, d,\n///\nlonger, e }\n}\nworld w { import i; }")
+    code.should match /A      =  1\n +B      =  2\n +C      =  4\n +D      =  8\n +Longer = 16\n/
+  end
+
+  it "keeps labels from having predicates that are keywords" do
+    code = generate("package a:b; interface i { flags f { %as, is-a } enum e { %as, nil } } world w { import i; }")
+    code.should match /enum F : UInt32\n +As_  = 1\n +IsA_ = 2\n/
+    code.should match /enum E\n +As_\n +Nil_\n/
+  end
+
+  it "keeps exported interfaces apart from what an instance needs itself" do
+    code = generate("package a:b; interface context { f: func(); } interface untyped { f: func(); } world w { export context; export untyped; }")
+    code.should contain "getter context_ : Exports::A::B::Context\n"
+    code.should contain "getter untyped_ : Exports::A::B::Untyped\n"
+  end
+
   it "keeps names apart that are the same in Crystal" do
     code = generate(<<-WIT)
       package a:b;

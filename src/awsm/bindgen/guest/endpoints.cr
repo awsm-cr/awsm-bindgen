@@ -49,7 +49,10 @@ module Awsm::Bindgen
       return if type.is_a?(WIT::OwnType | WIT::BorrowType)
       if type.is_a?(WIT::TypeDef)
         unit = @plan.owner(type, unit)
-        WIT::TypeWalk.each_part(type.definition) { |part| each(part, unit, &block) }
+        definition = type.definition
+        # The type itself can be a stream or future.
+        return each(definition, unit, &block) if definition.is_a?(WIT::Type)
+        WIT::TypeWalk.each_part(definition) { |part| each(part, unit, &block) }
       else
         WIT::TypeWalk.each_part(type) { |part| each(part, unit, &block) }
         block.call(type, unit) if type.is_a?(Type)

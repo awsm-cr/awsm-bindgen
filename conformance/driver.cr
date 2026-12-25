@@ -10,7 +10,7 @@ NEVER = ARGV.includes?("never")
 
 # A value of any type, for calls that do not run.
 macro any(type)
-  Pointer({{ type }}).null.value
+  ::Pointer({{ type }}).null.value
 end
 
 class Drive
@@ -30,7 +30,8 @@ end
 
 at_exit { |status| status == 0 && Drive.failures > 0 ? exit(1) : nil }
 
-# Uses everything in the module `root`.
+# Uses everything in the module `root`. The names of what this adds contain
+# underscores, which no name from WIT gets.
 macro drive(root, name, path)
   drive_within({{ root }})
   Drive.component({{ name }}, {{ path }}) do |store, linker, component|
@@ -44,7 +45,7 @@ macro drive_within(path)
   {% if type.name.stringify == path.stringify %}
     drive_definition({{ path }})
     {% for name in type.constants %}
-      {% if name != "Implementation" && type.constant(name).is_a?(TypeNode) %}
+      {% if name != "Driven_Implementation" && type.constant(name).is_a?(TypeNode) %}
         drive_within({{ type }}::{{ name }})
       {% end %}
     {% end %}
@@ -56,8 +57,8 @@ end
 
 macro drive_definition(path)
   {% type = path.resolve %}
-  {% if type.has_constant?("TYPE") || type.name.ends_with?("::Host") %}
-    class {{ type }}::Implementation
+  {% if type.module? && (type.has_constant?("TYPE") || type.name.ends_with?("::Host")) %}
+    class {{ type }}::Driven_Implementation
       include {{ type }}
 
       {% for method in type.methods.select(&.abstract?) %}
@@ -67,11 +68,11 @@ macro drive_definition(path)
       {% end %}
     end
     {% if type.has_constant?("TYPE") %}
-      {{ type }}::Implementation.new.as({{ type }}).drop
+      {{ type }}::Driven_Implementation.new.as({{ type }}).drop
     {% end %}
   {% elsif type.class? %}
     class {{ type }}
-      def drive_all : Nil
+      def drive_all : ::Nil
         {% for method in type.methods %}
           {% if method.visibility == :public && !%w(initialize drive_all).includes?(method.name.stringify) %}
             {{ method.name }}({% for arg in method.args %} any({{ arg.restriction }}), {% end %})
@@ -82,14 +83,14 @@ macro drive_definition(path)
     any({{ type }}).drive_all if NEVER
   {% elsif type.class.has_method?(:lift) %}
     if NEVER
-      {{ type }}.lift(any(Awsm::Component::Value?), any(Awsm::Bindings::Context))
-      {{ type }}.lower(any({{ type }}), any(Awsm::Bindings::Context))
+      {{ type }}.lift(any(::Awsm::Component::Value?), any(::Awsm::Bindings::Context))
+      {{ type }}.lower(any({{ type }}), any(::Awsm::Bindings::Context))
     end
   {% end %}
 
   {% if type.module? && type.class.has_method?(:link) %}
     {% if type.has_constant?("Host") %}
-      {{ type }}.link(Drive.linker, {{ type }}::Host::Implementation.new)
+      {{ type }}.link(Drive.linker, {{ type }}::Host::Driven_Implementation.new)
     {% else %}
       {{ type }}.link(Drive.linker)
     {% end %}

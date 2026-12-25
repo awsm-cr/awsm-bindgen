@@ -33,8 +33,8 @@ module Awsm::Bindgen
       when WIT::RecordType                  then {"FIELDS"}
       when WIT::ResourceType                then {"TYPE"}
       when WIT::VariantType, WIT::UnionType then {"Kind"}
-      when WIT::EnumType                    then {"Nil", "IsA", "RespondsTo"}
-      when WIT::FlagsType                   then {"Nil", "IsA", "RespondsTo", "None", "All"}
+      when WIT::EnumType                    then {"As", "Nil", "IsA", "RespondsTo"}
+      when WIT::FlagsType                   then {"As", "Nil", "IsA", "RespondsTo", "None", "All"}
       else                                       [] of String
       end
     end

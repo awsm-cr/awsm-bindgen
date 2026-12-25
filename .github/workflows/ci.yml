@@ -80,6 +80,27 @@ jobs:
       - run: crystal build conformance/generate.cr -o generate
       - run: python3 conformance/run.py ./generate
 
+  fuzz:
+    name: Fuzzing (${{ matrix.side }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [host, guest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: crystal-lang/install-crystal@v1
+        with:
+          crystal: latest
+      - uses: bytecodealliance/actions/wasm-tools/setup@v1
+        with:
+          version: 1.264.0
+      - run: shards install
+      - run: crystal build conformance/generate.cr -o generate
+      # The packages are different in every run, and the same if it is repeated.
+      - run: python3 conformance/fuzz.py ./generate --seed $((GITHUB_RUN_NUMBER * 1000)) --count 60 --jobs 2 ${{ matrix.side == 'guest' && '--guest' || '' }}
+
   components:
     name: Components in Crystal (${{ matrix.os }})
     runs-on: ${{ matrix.os }}

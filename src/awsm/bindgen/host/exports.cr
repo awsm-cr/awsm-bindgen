@@ -49,7 +49,8 @@ module Awsm::Bindgen
     def write_instance : Nil
       scope = @plan.root.reserved("Instance")
       types = HostTypes.new(@plan, @plan.main, scope, "@context")
-      names = Names.new(Names::METHODS + ["untyped"])
+      # Interfaces are kept in variables of the same name, which `context` is taken for.
+      names = Names.new(Names::METHODS + ["untyped", "context"])
       interfaces = accessors(names)
       @output.comment("An instance of a component for the world `#{@plan.world.name}`.")
       @output.definition("class Instance") do

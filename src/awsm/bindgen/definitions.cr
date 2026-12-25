@@ -121,17 +121,17 @@ module Awsm::Bindgen
       write_names(scope, type)
       @output.docs(type.metadata)
       flags = " : #{types.external("UInt32")}" if type.definition.is_a?(WIT::FlagsType)
-      @output.line("@[Flags]") if flags
+      @output.line("@[#{types.external("Flags")}]") if flags
       @output.definition("enum #{scope.name}#{flags}") do
         labels.map_with_index { |label, i| {label, scope.constant(label.name), yield i} }
-          .slice_when { |_, (label, _, _)| !label.docs.nil? }
+          .slice_when { |_, (label, _, _)| !label.docs.try(&.blank?).in?(nil, true) }
           .each { |group| write_members(group) }
         @output.gap
         convert_labels(scope, type, labels.size)
       end
     end
 
-    # Writes members of which only the first one has documentation.
+    # Writes members of which only the first one can have documentation.
     private def write_members(members : Array({WIT::Label, String, String})) : Nil
       @output.docs(members[0][0].docs)
       width = members.max_of(&.[2].size)

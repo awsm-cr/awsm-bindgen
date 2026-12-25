@@ -15,6 +15,13 @@ python3 conformance/run.py ./generate
 
 This needs `wasm-tools` 1.264.0, on `PATH` or as `WASM_TOOLS`. Inputs are fetched by pinned commits and kept in `conformance/.work`. `--only codegen/map` selects packages by their names.
 
+`fuzz.py` does the same with random packages, whose names and documentation are chosen to break generated code: keywords and methods of Crystal, constants of its standard library, what the generated code uses itself, and names that are nearly the same. With `--guest`, the compiler checks the bindings for guests instead, without making components. Packages depend only on `--seed`.
+
+```bash
+python3 conformance/fuzz.py ./generate --seed 1 --count 100
+python3 conformance/fuzz.py ./generate --seed 1 --count 100 --guest
+```
+
 What happens in calls to hosts is covered by the specs. They pass every kind of type through generated imports and exports of the components in `spec/guests`. These are written in Rust; `spec/guests/build.sh` builds them. `union`s and returned `error-context`s are missing from the Rust toolchain or do not work there, so `spec/awsm/bindings/echo.wat` covers those.
 
 ## Components in Crystal
