@@ -24,6 +24,20 @@ module Awsm::Bindgen
 
         # Whether nothing comes after the block, because it traps or throws.
         property? stops = false
+
+        # The number of the innermost loop with the block in its code.
+        getter loop : Int32?
+
+        def initialize(@loop : Int32?)
+        end
+      end
+
+      # A loop, the block at its start, the one after its code, which has all blocks
+      # between them, and the number of the loop around it, which is lower.
+      record Loop, instruction : Instruction, start : Int32, finish : Int32, outer : Int32? do
+        def includes?(block : Int32) : Bool
+          start <= block < finish
+        end
       end
 
       # The first block is where the function starts.
@@ -32,15 +46,26 @@ module Awsm::Bindgen
       # Calls in the order in which they are in the code. Events have their indices.
       getter calls = [] of Instruction
 
+      # Blocks where exceptions are caught.
+      getter catches = Set(Int32).new
+
+      getter loops = [] of Loop
+
+      # The loops whose code is left at its end.
+      @ends = Set(Int32).new
+
+      # The number of the loop whose code is visited.
+      @loop : Int32?
+
       @current : Block?
 
       # Where branches go, from the outermost block, and where exceptions go.
       @labels = [] of Int32
       @handlers = [] of Array(Int32)
 
-      def initialize(body : AST::Expression)
-        @blocks << Block.new
-        @blocks << Block.new
+      # `locals` is how many of them there are.
+      def initialize(body : AST::Expression, @locals : Int32)
+        2.times { add }
         @current = @blocks[0]
         @labels << 1
         visit(body)
@@ -72,6 +97,7 @@ module Awsm::Bindgen
           instruction.opcode.loop? ? visit_loop(instruction) : visit_block(instruction.body)
         when AST::TryTableInstruction
           @handlers << instruction.catches.map { |clause| label(clause.label_idx) }
+          @catches.concat(@handlers.last)
           visit_block(instruction.body)
           @handlers.pop
         when AST::BrInstruction
@@ -104,11 +130,19 @@ module Awsm::Bindgen
       end
 
       private def visit_loop(instruction : AST::BlockInstruction) : Nil
+        outer = @loop
+        @loop = number = @loops.size
         header = add
+        @loops << Loop.new(instruction, header, header, outer)
         start(header)
         @labels << header
         visit(instruction.body)
         @labels.pop
+        @loop = outer
+        @loops[number] = @loops[number].copy_with(finish: @blocks.size)
+        return unless @current
+        start(add)
+        @ends << number
       end
 
       private def visit_block(body : AST::Expression) : Nil
@@ -122,7 +156,7 @@ module Awsm::Bindgen
       end
 
       private def add : Int32
-        @blocks << Block.new
+        @blocks << Block.new(@loop)
         @blocks.size - 1
       end
 
@@ -180,70 +214,98 @@ module Awsm::Bindgen
         predecessors
       end
 
-      # Which blocks may run more than once in a call of the function: those that are
-      # left without the ones that come before or after all cycles.
-      getter repeated : BitArray do
-        repeated = BitArray.new(@blocks.size, true)
-        successors = @blocks.map(&.successors)
-        trim(repeated, predecessors, successors)
-        trim(repeated, successors, predecessors)
-        repeated
-      end
-
-      # Removes blocks with nothing before them, again and again.
-      private def trim(remaining : BitArray, before : Array(Array(Int32)), after : Array(Array(Int32))) : Nil
-        left = before.map(&.size)
-        pending = left.each_index.select { |i| left[i] == 0 }.to_a
-        while index = pending.pop?
-          remaining[index] = false
-          after[index].each { |other| pending << other if (left[other] -= 1) == 0 }
+      # The innermost loop that a block is part of: one that may continue from there
+      # with another round. Whatever is done again and again in a call of a function is
+      # part of a loop, and each round goes through its start.
+      def loop_of(block : Int32) : Loop?
+        number = @blocks[block].loop
+        while number
+          candidate = @loops[number]
+          return candidate if members(number).includes?(block)
+          number = candidate.outer
         end
       end
 
-      # The locals whose values are needed after one of the given calls.
-      def live_after(calls : Set(Int32), locals : Int32) : BitArray
-        live = solve(locals)
-        result = BitArray.new(locals)
-        @blocks.each_with_index do |block, i|
+      # Whether the end of the code of a loop is reached.
+      def ends?(number : Int32) : Bool
+        @ends.includes?(number)
+      end
+
+      # The blocks outside of the code of a loop that it may continue with.
+      def after(number : Int32) : Set(Int32)
+        current = @loops[number]
+        after = Set(Int32).new
+        (current.start...current.finish).each do |i|
+          @blocks[i].successors.each { |other| after << other unless current.includes?(other) }
+        end
+        after
+      end
+
+      @members = {} of Int32 => Set(Int32)
+
+      # The blocks from which the start of a loop is reached without leaving its code.
+      private def members(number : Int32) : Set(Int32)
+        @members[number] ||= begin
+          current = @loops[number]
+          members = Set(Int32).new
+          pending = [current.start]
+          while index = pending.pop?
+            predecessors[index].each do |other|
+              pending << other if current.includes?(other) && members.add?(other) && other != current.start
+            end
+          end
+          members
+        end
+      end
+
+      # The locals whose values are needed after each of the given calls, in order.
+      def live_after(calls : Set(Int32)) : Hash(Int32, Array(UInt32))
+        result = {} of Int32 => Array(UInt32)
+        @blocks.each do |block|
           next unless block.events.any? { |event| event.action.call? && calls.includes?(event.index.to_i) }
-          current = BitArray.new(locals)
-          block.successors.each { |other| merge(current, live[other]) }
+          current = Set(UInt32).new
+          block.successors.each { |other| current.concat(live[other]) }
           block.events.reverse_each do |event|
             case event.action
-            in .read?  then current[event.index] = true
-            in .write? then current[event.index] = false
-            in .call?  then merge(result, current) if calls.includes?(event.index.to_i)
+            in .read?  then current << event.index
+            in .write? then current.delete(event.index)
+            in .call?  then result[event.index.to_i] = current.to_a.sort! if calls.includes?(event.index.to_i)
             end
           end
         end
         result
       end
 
-      # The locals whose values are needed at the start of each block.
-      private def solve(locals : Int32) : Array(BitArray)
-        live = @blocks.map { BitArray.new(locals) }
-        queued = BitArray.new(@blocks.size, true)
-        pending = Deque.new(@blocks.size) { |i| i }
-        while index = pending.pop?
-          queued[index] = false
-          block = @blocks[index]
-          current = BitArray.new(locals)
-          block.successors.each { |other| merge(current, live[other]) }
-          block.events.reverse_each { |event| current[event.index] = event.action.read? unless event.action.call? }
-          next if current == live[index]
-          live[index] = current
-          predecessors[index].each do |other|
-            next if queued[other]
-            queued[other] = true
-            pending << other
+      def live?(local : UInt32, block : Int32) : Bool
+        live[block].bsearch { |other| other >= local } == local
+      end
+
+      # The locals whose values are needed at the start of each block, in order. Each one
+      # is followed from where it is read back to where it is written, as most are
+      # needed in few blocks, but there can be many thousands of both.
+      private getter live : Array(Array(UInt32)) do
+        reads = Array.new(@locals) { [] of Int32 }
+        writes = Array.new(@locals) { [] of Int32 }
+        @blocks.each_with_index do |block, i|
+          block.events.each do |event|
+            next if event.action.call? || writes[event.index].last? == i
+            blocks = event.action.read? ? reads[event.index] : writes[event.index]
+            blocks << i unless blocks.last? == i
+          end
+        end
+        live = @blocks.map { [] of UInt32 }
+        written = Array(UInt32?).new(@blocks.size, nil)
+        @locals.times do |i|
+          local = i.to_u32
+          writes[i].each { |block| written[block] = local }
+          pending = reads[i]
+          while block = pending.pop?
+            next if live[block].last? == local
+            live[block] << local
+            predecessors[block].each { |other| pending << other unless written[other] == local }
           end
         end
         live
-      end
-
-      private def merge(to : BitArray, from : BitArray) : Nil
-        target, source = to.to_slice, from.to_slice
-        target.each_index { |i| target[i] |= source[i] }
       end
     end
   end

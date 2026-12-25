@@ -21,14 +21,17 @@ end
 
 # :nodoc:
 @[NoInline]
-fun __awsm_unswitchable : Nil
-  asm("nop\nnop\nnop" ::: "memory" : "volatile")
+fun __awsm_allocates : Nil
+  asm("nop\nnop\nnop\nnop" ::: "memory" : "volatile")
 end
 
 # :nodoc:
+# Called when `Machine.due` is not 0, from all over the program: whatever allocates again
+# and again comes by such a place.
 @[NoInline]
-fun __awsm_bounded : Nil
-  asm("nop\nnop\nnop\nnop" ::: "memory" : "volatile")
+fun __awsm_safepoint : Nil
+  Awsm::Bindings::Runtime::Machine.due = 0
+  Awsm::Bindings::Runtime::Heap.collect?
 end
 
 # :nodoc:
@@ -48,7 +51,7 @@ module Awsm::Bindings::Runtime
     # While functions are being left.
     LEAVING = -1
 
-    {% for name, type in {state: Int32, frames: UInt32, limit: UInt32, quiet: Int32} %}
+    {% for name, type in {state: Int32, frames: UInt32, limit: UInt32, due: Int32} %}
       @[AlwaysInline]
       def self.{{name}} : {{type}}
         value = uninitialized {{type}}
@@ -82,9 +85,10 @@ module Awsm::Bindings::Runtime
     end
 
     # Continues what was interrupted when its first function is called next. It gets
-    # its place from what it has saved.
+    # its place from what it has saved. Safepoints must let it pass.
     @[AlwaysInline]
     def self.continue : Nil
+      self.due = 1
       self.state = 1
     end
   end

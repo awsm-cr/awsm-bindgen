@@ -158,7 +158,43 @@ class Crew
       Fiber.yield if i % 100 == 0
     end
     raise "wrong content" unless kept.all? { |key, lines| lines.size == 100 && lines.all? { |line| line.to_i(strict: false) % 50 == key.to_i } }
+    raise "wrong objects finalized" unless finalized_in_time?(100)
+    # Nothing but exceptions, of which each has at least 32 bytes.
+    (megabytes * 30_000).times { |i| raise "not rescued" unless refused?(i) }
     GC.stats.heap_size
+  end
+
+  private class Counted
+    class_property finalized = 0
+
+    def initialize(@number : Int32)
+    end
+
+    getter number
+
+    def finalize
+      @@finalized += 1
+    end
+  end
+
+  # Whether objects with finalizers stay for as long as they are used, and not longer.
+  private def finalized_in_time?(count : Int32) : Bool
+    Counted.finalized = 0
+    objects = Array.new(count) { |i| Counted.new(i) }
+    weak = objects.map { |object| WeakRef.new(object) }
+    GC.collect
+    return false unless Counted.finalized == 0 && weak.all?(&.value)
+    return false unless objects.sum(&.number) == count * (count - 1) // 2
+    objects.clear
+    GC.collect
+    Counted.finalized > count // 2
+  end
+
+  private def refused?(number : UInt32) : Bool
+    raise IndexError.new if number >= 0
+    false
+  rescue IndexError
+    true
   end
 
   def new_token(name : String) : Work::Token

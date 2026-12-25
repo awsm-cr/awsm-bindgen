@@ -8,7 +8,7 @@ module GC
   # :nodoc:
   @[NoInline]
   def self.malloc(size : LibC::SizeT) : Void*
-    __awsm_bounded
+    __awsm_allocates
     object = Awsm::Bindings::Runtime::Heap.allocate(size.to_u32!, atomic: false)
     oom(size) if object.null?
     object
@@ -17,14 +17,19 @@ module GC
   # :nodoc:
   @[NoInline]
   def self.malloc_atomic(size : LibC::SizeT) : Void*
-    __awsm_bounded
+    __awsm_allocates
     object = Awsm::Bindings::Runtime::Heap.allocate(size.to_u32!, atomic: true)
     oom(size) if object.null?
     object
   end
 
   # :nodoc:
+  # This does not count as allocating, although it does: the object did already when it
+  # was new, and does not leave any garbage behind when it moves. So there is no need
+  # to interrupt functions because of what they write to a growing buffer.
+  @[NoInline]
   def self.realloc(pointer : Void*, size : LibC::SizeT) : Void*
+    __awsm_boundary
     return malloc(size) if pointer.null?
     heap = Awsm::Bindings::Runtime::Heap
     block = heap.object_block(pointer.address.to_u32!)
@@ -44,8 +49,18 @@ module GC
     object
   end
 
-  # Collects garbage now. This is not possible everywhere: nothing happens
-  # while a resource is dropped, or right before an exception is raised.
+  # :nodoc:
+  @[NoInline]
+  def self.oom(size : LibC::SizeT) : NoReturn
+    # Nothing can be interrupted here.
+    __awsm_boundary
+    Awsm::Bindings::Runtime.interruptible = false
+    Crystal::System.print_error "Out of memory: failed to allocate %llu bytes\n", size.to_u64!
+    LibC.exit(1)
+  end
+
+  # Collects garbage now. Nothing happens while a resource is dropped, as this is
+  # not possible then.
   def self.collect : Nil
     Awsm::Bindings::Runtime::Collector.collect
   end

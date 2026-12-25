@@ -111,12 +111,28 @@ module Crystal
   # Initializes a constant or class variable. This is done all over the place, so
   # the initializer is not allowed to wait: otherwise, much more code would have to be
   # prepared for that.
-  @[NoInline]
   def self.once(flag : Bool*, initializer : Void*)
-    __awsm_unswitchable
-    __awsm_bounded
+    __awsm_once(flag, initializer)
+  end
+
+  # :nodoc:
+  @[AlwaysInline]
+  def self.awsm_once(flag : Bool*, initializer : Void*) : Nil
     Awsm::Bindings::Runtime.unswitchable do
       Once.exec(flag, &Proc(Nil).new(initializer, Pointer(Void).null))
     end
   end
+end
+
+# :nodoc:
+@[NoInline]
+fun __awsm_once(flag : Bool*, initializer : Void*) : Nil
+  Crystal.awsm_once(flag, initializer)
+end
+
+# :nodoc:
+# Used by functions that cannot be interrupted, so that garbage is not collected either.
+@[NoInline]
+fun __awsm_once_uninterrupted(flag : Bool*, initializer : Void*) : Nil
+  Awsm::Bindings::Runtime.uninterrupted { __awsm_once(flag, initializer) }
 end

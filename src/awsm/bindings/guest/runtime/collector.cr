@@ -37,7 +37,7 @@ module Awsm::Bindings::Runtime
 
     # Collects garbage if that is possible. Returns false if it is not.
     def self.collect : Bool
-      return false unless @@disabled == 0 && Machine.quiet == 0 && Runtime.interruptible?
+      return false unless @@disabled == 0 && Runtime.interruptible?
       # At the very start, there is no fiber yet that could be interrupted.
       return false unless Thread.current?.try(&.@main_fiber)
       Runtime.collecting = true

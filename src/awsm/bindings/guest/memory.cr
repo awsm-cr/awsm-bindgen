@@ -73,12 +73,11 @@ module Awsm::Bindings
       string
     end
 
+    @[NoInline]
     def self.bytes(address : Int32, size : Int32) : Bytes
-      return Bytes.empty if size == 0
-      bytes = Bytes.new(pointer(address), size)
-      # The host does not cause collections when it allocates.
-      Runtime::Heap.collect?
-      bytes
+      # The host has allocated them.
+      __awsm_allocates
+      size == 0 ? Bytes.empty : Bytes.new(pointer(address), size)
     end
 
     # Reads a list. The block reads an element of `size` bytes.

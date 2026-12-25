@@ -6,7 +6,8 @@ to do what the specs in Crystal's own repository say, in wasmtime and in awsm. T
 specs of a group become one component.
 
 Examples that cannot pass are listed in KNOWN with the reason. Any other failure fails
-the run, and so does one of these that passes. Needs crystal 1.22; everything else is
+the run, and so does one of these that passes. What the result of those in EITHER
+says depends on the optimizer. Needs crystal 1.22; everything else is
 fetched.
 """
 import argparse
@@ -64,6 +65,12 @@ KNOWN = {"strings": {
     "IO::Stapled .pipe creates a bidirectional pipe": PIPES,
     "IO::Stapled .pipe with block creates a bidirectional pipe": PIPES,
 }}
+# These may pass or fail.
+EITHER = {
+    # Nothing uses the array that refers to the objects after the collection, so they are
+    # garbage if the compiler notices. `churn` in guests/worker.cr tests what is used.
+    "WeakRef(T) Referenced object should not be released",
+}
 # Those that fail when the computer is busy may be tried again.
 TIMED = {"concurrent schedules intermitting sleeps"}
 ATTEMPTS = 3
@@ -120,7 +127,7 @@ def main():
                 begin = time.time()
                 text, errors = run(command, component)
                 summary = re.search(r"^(\d+) examples, .*", text, re.M)
-                failed = set(re.findall(r"^crystal spec \S+ # (.*)", text, re.M))
+                failed = set(re.findall(r"^crystal spec \S+ # (.*)", text, re.M)) - EITHER
                 reports.append(f"  {engine}: {summary[0] if summary else 'no result'} ({time.time() - begin:.1f} s){f', {len(known)} known' if known else ''}")
                 if not summary or not failed - known or failed - known - TIMED:
                     break

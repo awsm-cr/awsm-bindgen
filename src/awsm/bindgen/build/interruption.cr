@@ -14,25 +14,25 @@ module Awsm::Bindgen
   # * `__awsm_switch` and `__awsm_collect` interrupt everything up to the closest
   #   caller that uses `__awsm_boundary`, to run another fiber or to collect
   #   garbage. That caller can continue it by calling the same function again.
-  # * `__awsm_unswitchable` is used by functions during which other fibers must not
-  #   run.
-  # * `__awsm_bounded` is used by functions that allocate a little at most, or not
-  #   often. Before an exception is raised, garbage does not have to be collected for
-  #   them.
+  # * `__awsm_allocates` is used by functions that allocate memory for an object.
+  # * `__awsm_safepoint` is called every now and then while a program allocates, if
+  #   `__awsm_due` is not 0, and may collect garbage. It is not a marker like the others,
+  #   but `Program` adds the calls.
+  # * `__awsm_once` runs an initializer, and `__awsm_once_uninterrupted` does the same
+  #   for functions that cannot be interrupted.
   # * `__awsm_overflow` is called when a stack is too small.
   #
-  # Only functions that may be interrupted change, but that is what most of a Crystal
-  # program does: almost everything allocates memory.
+  # Only functions that may be interrupted change. See `Program` for which these are.
   class Interruption
     # The state while functions are being left.
     LEAVING = -1
 
     # What functions need for that: 0 normally, `LEAVING`, or while functions are
     # continued, the number of the call to continue with; the end of the variables
-    # that have been saved; the lowest address for the stack; whether collecting
-    # garbage must wait; the address of the stack; and the function to call if it
-    # is too small.
-    record Globals, state : UInt32, frames : UInt32, limit : UInt32, quiet : UInt32, stack_pointer : UInt32, overflow : UInt32
+    # that have been saved; the lowest address for the stack; whether safepoints
+    # have something to do, which includes that functions are continued; the address of
+    # the stack; and the function to call if it is too small.
+    record Globals, state : UInt32, frames : UInt32, limit : UInt32, due : UInt32, stack_pointer : UInt32, overflow : UInt32
 
     # What programs with the runtime have.
     private RUNTIME = "__awsm_boundary"
@@ -41,7 +41,7 @@ module Awsm::Bindgen
     private STACK_POINTER = "__stack_pointer"
 
     # What the linker has to export.
-    EXPORTS = {"__awsm_state", "__awsm_frames", "__awsm_limit", "__awsm_quiet", STACK_POINTER}
+    EXPORTS = {"__awsm_state", "__awsm_frames", "__awsm_limit", "__awsm_due", STACK_POINTER}
 
     private alias Instruction = AST::Instruction
     private alias Op = AST::Opcode
@@ -55,7 +55,7 @@ module Awsm::Bindgen
     @globals : Globals
 
     private def initialize(@module : AST::Module)
-      @globals = Globals.new(global(STATE), global("__awsm_frames"), global("__awsm_limit"), global("__awsm_quiet"), global(STACK_POINTER), export("__awsm_overflow", :function))
+      @globals = Globals.new(global(STATE), global("__awsm_frames"), global("__awsm_limit"), global("__awsm_due"), global(STACK_POINTER), export("__awsm_overflow", :function))
     end
 
     private def global(name : String) : UInt32
@@ -67,77 +67,55 @@ module Awsm::Bindgen
     end
 
     protected def apply : Nil
-      program = Program.new(@module)
-      context = Validation::ModuleContext.new(@module, ::Awsm::Types::TypeRegistry.new.resolve(@module.types))
+      program = Program.new(@module, @globals.due)
       imports = @module.import_func_count
+      loops = [] of AST::Function
+      first = imports + @module.functions.size
       @module.functions.map_with_index! do |function, i|
         index = imports + i
+        function = AST::Function.new(function.type_idx, function.locals, program.body(index))
         calls = program.interruptible_calls(index)
-        # Where the function keeps whether garbage could be collected when it was called.
-        quiet = resumes?(function.body) ? (@module.types.func_type(function.type_idx).params.types.size + function.locals.size).to_u32 : nil
-        locals = quiet ? function.locals + [::Awsm::Types::ValueType::I32] : function.locals
-        function = AST::Function.new(function.type_idx, locals, prepare(function, index, program, quiet))
-        function = Rewriter.new(@module, context, @globals, program, function, program.flow(index), calls).rewrite unless calls.empty?
-        quiet ? remember(function, quiet) : function
+        unless calls.empty?
+          count = loops.size
+          body = Outliner.new(@module, loops, first, function, program.flow(index), calls).outline
+          (count...loops.size).each { |k| loops[k] = prepare(loops[k], loops[k].body, index, program) }
+        end
+        function = prepare(function, body || function.body, index, program)
+        index == @globals.overflow ? function : AST::Function.new(function.type_idx, function.locals, check_stack(function.body))
+      end
+      # These come from functions that can be interrupted.
+      @module.functions.concat(loops)
+
+      context = Validation::ModuleContext.new(@module, ::Awsm::Types::TypeRegistry.new.resolve(@module.types))
+      @module.functions.first(first - imports).each_with_index do |function, i|
+        index = imports + i
+        calls = program.interruptible_calls(index)
+        next if calls.empty?
+        @module.functions[i] = Rewriter.new(@module, context, @globals, program, function, program.flow(index), calls).rewrite
       end
       @module.exports.reject! { |export| export.name.starts_with?("__awsm") || export.name == STACK_POINTER }
       Opt::DeadCodeEliminationPass.new.run(@module)
     end
 
-    # Whether a function catches exceptions, after which garbage can be collected again.
-    private def resumes?(body : AST::Expression) : Bool
-      body.each_with_index.any? do |instruction, i|
-        case instruction
-        when AST::BlockInstruction, AST::TryTableInstruction then resumes?(instruction.body)
-        else                                                      resumes?(body, i)
-        end
-      end
+    private def prepare(function : AST::Function, body : AST::Expression, index : UInt32, program : Program) : AST::Function
+      AST::Function.new(function.type_idx, function.locals, prepare(body, index, program))
     end
 
-    private def resumes?(body : AST::Expression, i : Int32) : Bool
-      zero, set = body[i], body[i + 1]?
-      zero.is_a?(AST::I32ConstInstruction) && zero.value == 0 && set.is_a?(AST::VarInstruction) && set.opcode.global_set? && set.index == @globals.quiet
-    end
-
-    # Callers that must not be interrupted rely on that until the exception that they
-    # are about to raise is caught, not one that is raised and caught meanwhile. So
-    # catching restores what was the case when the function was called. If it is
-    # continued, that is not needed: then it was interrupted, so it may be.
-    private def remember(function : AST::Function, quiet : UInt32) : AST::Function
-      start = [AST::VarInstruction.new(Op::GlobalGet, @globals.quiet), AST::VarInstruction.new(Op::LocalSet, quiet)] of Instruction
-      AST::Function.new(function.type_idx, function.locals, start + function.body)
-    end
-
-    # Checks the size of the stack, says where collecting garbage must wait, and
-    # removes what is not reached.
-    private def prepare(function : AST::Function, index : UInt32, program : Program, quiet : UInt32?) : AST::Expression
-      deferring = Set(UInt64).new
-      calls = program.flow(index).calls
-      program.deferring_calls(index).each { |call| deferring << calls[call].object_id }
-      body = prepare(function.body, deferring, program, quiet)
-      index == @globals.overflow ? body : check_stack(body)
-    end
-
-    private def prepare(body : AST::Expression, deferring : Set(UInt64), program : Program, quiet : UInt32?) : AST::Expression
+    # Replaces calls that say something to the compiler, and removes what is not reached.
+    private def prepare(body : AST::Expression, index : UInt32, program : Program) : AST::Expression
       output = AST::Expression.new(body.size)
-      body.each_with_index do |instruction, i|
+      body.each do |instruction|
         case instruction
         when AST::BlockInstruction
-          output << AST::BlockInstruction.new(instruction.opcode, instruction.block_type, prepare(instruction.body, deferring, program, quiet))
+          output << AST::BlockInstruction.new(instruction.opcode, instruction.block_type, prepare(instruction.body, index, program))
         when AST::TryTableInstruction
-          output << AST::TryTableInstruction.new(instruction.block_type, instruction.catches, prepare(instruction.body, deferring, program, quiet))
+          output << AST::TryTableInstruction.new(instruction.block_type, instruction.catches, prepare(instruction.body, index, program))
         when AST::CallInstruction
           next if program.marker?(instruction.func_idx)
-          if deferring.includes?(instruction.object_id)
-            next if program.leaf(instruction.func_idx)
-            defer(output)
-          end
-          output << instruction
-        when AST::CallIndirectInstruction
-          defer(output) if deferring.includes?(instruction.object_id)
-          output << instruction
+          function = program.replacement(index, instruction.func_idx)
+          output << (function == instruction.func_idx ? instruction : AST::CallInstruction.new(function))
         else
-          output << (quiet && resumes?(body, i) ? AST::VarInstruction.new(Op::LocalGet, quiet) : instruction)
+          output << instruction
           break if leaves?(instruction)
         end
       end
@@ -147,10 +125,6 @@ module Awsm::Bindgen
     # Whether what follows an instruction is not reached.
     private def leaves?(instruction : Instruction) : Bool
       instruction.opcode.in?(Op::Br, Op::BrTable, Op::Return, Op::Unreachable, Op::Throw, Op::ThrowRef)
-    end
-
-    private def defer(output : AST::Expression) : Nil
-      output << AST::I32ConstInstruction.new(1) << AST::VarInstruction.new(Op::GlobalSet, @globals.quiet)
     end
 
     # Adds a check after the function has taken its part of the stack:

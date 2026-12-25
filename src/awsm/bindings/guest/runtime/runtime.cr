@@ -19,8 +19,10 @@ module Awsm::Bindings
     # Addresses below are not used, so that null is not one of a variable.
     private MAIN_STACK_START = 16_u32
 
-    # Whether the running function can be interrupted.
-    class_getter? interruptible = false
+    # Whether the running function can be interrupted. This is only so while functions of
+    # the program run: what is here calls others, too, but does not look whether these
+    # were interrupted.
+    class_property? interruptible = false
 
     # Whether it was interrupted because of garbage.
     class_setter collecting = false
@@ -48,6 +50,7 @@ module Awsm::Bindings
         loop do
           result = yield
           if Machine.interrupted?
+            @@interruptible = false
             Machine.state = 0
             continue_main
             Machine.continue
@@ -57,6 +60,7 @@ module Awsm::Bindings
           end
         end
       rescue error
+        @@interruptible = false
         fail(error)
       end
     end
@@ -66,7 +70,7 @@ module Awsm::Bindings
     # the component drops a resource. Those cannot be interrupted.
     private def self.start : {Bool, Bool}
       outer = {@@inside, @@interruptible}
-      @@interruptible = !@@inside
+      @@interruptible = false
       unless @@inside
         @@inside = true
         Machine.frames = MAIN_STACK_START
@@ -74,6 +78,7 @@ module Awsm::Bindings
         if thread = Thread.current?
           thread.current_fiber = thread.main_fiber
         end
+        @@interruptible = true
       end
       outer
     end
@@ -92,15 +97,17 @@ module Awsm::Bindings
       fail(error)
     end
 
-    # Runs the block, which must not be interrupted, because the host has called the
-    # function that uses this while others are not complete.
+    # Runs the block, which must not be interrupted. This is for functions that the
+    # host may call while others are not complete, for example.
     @[AlwaysInline]
     def self.uninterrupted(& : -> T) : T forall T
       __awsm_boundary
       @@interruptible, interruptible = false, @@interruptible
-      result = yield
-      @@interruptible = interruptible
-      result
+      begin
+        yield
+      ensure
+        @@interruptible = interruptible
+      end
     end
 
     @[NoInline]
@@ -301,7 +308,7 @@ module Awsm::Bindings
 
     private def self.check_switchable : Nil
       return if @@interruptible && @@unswitchable == 0
-      what = @@interruptible ? "a constant or class variable is initialized" : "a resource is dropped"
+      what = @@unswitchable > 0 ? "a constant or class variable is initialized" : "a resource is dropped"
       Crystal::System.print_error "A fiber cannot wait while %s\n", what
       LibC.abort
     end

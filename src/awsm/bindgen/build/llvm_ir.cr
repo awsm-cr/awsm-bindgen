@@ -54,7 +54,7 @@ module Awsm::Bindgen
       declare i32 @llvm.wasm.get.ehselector(token)
       module asm ".tagtype __cpp_exception i32\\0A.globl __cpp_exception\\0A__cpp_exception:"
       module asm ".globaltype __stack_pointer, i32"
-      #{%w(state frames limit quiet).join('\n') { |name| %(module asm ".globaltype __awsm_#{name}, i32\\0A.globl __awsm_#{name}\\0A__awsm_#{name}:") }}
+      #{%w(state frames limit due).join('\n') { |name| %(module asm ".globaltype __awsm_#{name}, i32\\0A.globl __awsm_#{name}\\0A__awsm_#{name}:") }}
       IR
 
     # Functions that Crystal exports although only the program itself calls them.
@@ -120,8 +120,7 @@ module Awsm::Bindgen
       @function << line
     end
 
-    # Replaces a landing pad. Once an exception got there, garbage can be collected
-    # again (see `Interruption`).
+    # Replaces a landing pad.
     private def add_pad(value : String, type : String) : Nil
       name = "awsm.#{@count += 1}"
       @renamed["%#{@label}"] = "%#{name}.body"
@@ -135,7 +134,6 @@ module Awsm::Bindgen
           catchret from %#{name}.pad to label %#{name}.body
 
         #{name}.body:
-          call void asm sideeffect "i32.const 0\\0Aglobal.set __awsm_quiet", "~{memory}"()
           %#{name}.type = load i32, ptr %#{name}.exception, align 4
           %#{name}.half = insertvalue #{type} undef, ptr %#{name}.exception, 0
           #{value} = insertvalue #{type} %#{name}.half, i32 %#{name}.type, 1

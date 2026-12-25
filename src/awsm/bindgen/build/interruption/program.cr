@@ -4,9 +4,21 @@ module Awsm::Bindgen
     # Which functions of a module can be interrupted, and during which calls.
     #
     # There are two reasons for that: other fibers run (`Kind::Switch`), or the
-    # garbage collector does (`Kind::Collect`). The latter can be put off. That is
-    # done where an exception is about to be raised, so that functions that only
-    # allocate memory for exceptions are not affected.
+    # garbage collector does (`Kind::Collect`).
+    #
+    # Allocating memory is not a reason. Garbage is only collected at safepoints, which
+    # are added here, so that most functions that allocate can stay as they are.
+    # They are where a program has to come by if it goes on allocating: in
+    # each round of a loop that allocates, and at the start of functions that
+    # do so and may be called by themselves, or by the runtime. Anything else
+    # allocates only a limited number of objects until the next safepoint.
+    #
+    # What is allocated before an exception is raised counts where that is caught, as
+    # it cannot go on without that. Otherwise, everything that may raise would allocate.
+    #
+    # Initializers of constants and class variables run once, but functions that use
+    # these do not know when. So their calls of `__awsm_once` do not make them
+    # interruptible. If nothing else does, they call `__awsm_once_uninterrupted`.
     class Program
       private alias Instruction = AST::Instruction
 
@@ -17,34 +29,38 @@ module Awsm::Bindgen
       end
 
       # What the runtime tells about its functions, by names of exports.
-      private SWITCH       = "__awsm_switch"
-      private COLLECT      = "__awsm_collect"
-      private BOUNDARY     = "__awsm_boundary"
-      private UNSWITCHABLE = "__awsm_unswitchable"
-      private BOUNDED      = "__awsm_bounded"
+      private SWITCH    = "__awsm_switch"
+      private COLLECT   = "__awsm_collect"
+      private SAFEPOINT = "__awsm_safepoint"
+      private BOUNDARY  = "__awsm_boundary"
+      private ONCE      = "__awsm_once"
+      private QUIETLY   = "__awsm_once_uninterrupted"
+      private ALLOCATES = "__awsm_allocates"
 
       # A function with its calls of others that can be interrupted.
       private class Function
+        getter body : AST::Expression
         getter flow : Flow
 
         # The index of the block that a call is in.
         getter places : Array(Int32)
 
-        # Never interrupted: it runs what is.
+        # What it says about itself. See `Interruption`.
         property? boundary = false
+        property? allocates = false
 
-        # Whether other fibers must not run meanwhile.
-        property? unswitchable = false
-
-        # Whether it only allocates a little, although its code does not show that.
-        property? bounded = false
-
-        def initialize(body : AST::Expression)
-          @flow = Flow.new(body)
+        # `locals` is the number of its variables.
+        def initialize(@body : AST::Expression, @locals : Int32)
+          @flow = Flow.new(body, @locals)
           @places = Array.new(@flow.calls.size, 0)
           @flow.blocks.each_with_index do |block, i|
             block.events.each { |event| @places[event.index] = i if event.action.call? }
           end
+        end
+
+        # The same function with other code.
+        def with(body : AST::Expression) : Function
+          Function.new(body, @locals)
         end
       end
 
@@ -62,33 +78,29 @@ module Awsm::Bindgen
 
       # Why each function may be interrupted.
       @kinds : Array(Kind)
-      @bounded = {} of UInt32 => Bool
 
-      def initialize(@module : AST::Module)
+      # `due` is the global variable that is not 0 when safepoints have something to do.
+      def initialize(@module : AST::Module, @due : UInt32)
         @imports = @module.import_func_count
         @types = AST::IndexSpaces.new(@module).functions
         @exports = @module.exports.select(&.kind.function?).to_h { |export| {export.name, export.index} }
-        @functions = @module.functions.map { |function| Function.new(function.body) }
+        @functions = @module.functions.map { |function| Function.new(function.body, @module.types.func_type(function.type_idx).params.size + function.locals.size) }
         @kinds = Array.new(@types.size, Kind::None)
         find_tables
         find_callers
         mark
-        spread(:switch) { true }
-        spread(:collect) { true }
-        all = @kinds.dup
-        @kinds.map! { |kind| kind & Kind::Switch }
-        spread(:collect) { |caller, call| !deferred?(caller, call, all) }
-        @deferrable = all
+        collecting = add_safepoints(@exports[SAFEPOINT]?)
+        @exports[COLLECT]?.try { |leaf| collecting << leaf }
+        spread(:switch, [@exports[SWITCH]?].compact)
+        spread(:collect, collecting)
       end
 
-      @deferrable = [] of Kind
+      def body(index : UInt32) : AST::Expression
+        @functions[index - @imports].body
+      end
 
       def flow(index : UInt32) : Flow
         @functions[index - @imports].flow
-      end
-
-      def interruptible?(index : UInt32) : Bool
-        !@kinds[index].none?
       end
 
       # What one of the functions that interrupt does.
@@ -101,33 +113,28 @@ module Awsm::Bindgen
 
       # Whether calls of a function only say something about the caller.
       def marker?(index : UInt32) : Bool
-        {BOUNDARY, UNSWITCHABLE, BOUNDED}.any? { |marker| index == @exports[marker]? }
+        {BOUNDARY, ALLOCATES}.any? { |marker| index == @exports[marker]? }
       end
 
       # The calls in a function that can be interrupted, by their index.
       def interruptible_calls(index : UInt32) : Set(Int32)
-        select_calls(index) { |call| interrupted?(index, call) }
-      end
-
-      # The calls in a function during which garbage must not be collected.
-      def deferring_calls(index : UInt32) : Set(Int32)
-        select_calls(index) { |call| deferred?(index, call, @deferrable) }
-      end
-
-      private def select_calls(index : UInt32, & : Int32 -> Bool) : Set(Int32)
         calls = Set(Int32).new
-        return calls if boundary?(index)
-        flow(index).calls.each_index { |call| calls << call if yield call }
+        return calls if @kinds[index].none?
+        flow(index).calls.each_with_index { |call, i| calls << i if targets(call).any? { |target| !@kinds[target].none? } }
         calls
       end
 
-      private def interrupted?(caller : UInt32, call : Int32) : Bool
-        kinds = targets(flow(caller).calls[call]).reduce(Kind::None) { |kind, target| kind | @kinds[target] }
-        !kinds.none? && !deferred?(caller, call, @deferrable)
+      # The function that a function has to call instead of another one.
+      def replacement(caller : UInt32, callee : UInt32) : UInt32
+        callee == @exports[ONCE]? && @kinds[caller].none? && caller != @exports[QUIETLY] ? @exports[QUIETLY] : callee
       end
 
-      private def boundary?(index : UInt32) : Bool
-        @functions[index - @imports].boundary?
+      # What a safepoint does unless there is a reason to call the function at its end.
+      GATE = 3
+
+      # Whether a block with the given content is a safepoint.
+      def safepoint?(content : AST::Expression) : Bool
+        content.size == GATE + 1 && (call = content.last).is_a?(AST::CallInstruction) && call.func_idx == @exports[SAFEPOINT]?
       end
 
       # The functions that a call may call.
@@ -154,79 +161,147 @@ module Awsm::Bindgen
 
       private def find_callers : Nil
         @functions.each_with_index do |function, i|
-          caller = @imports + i
           function.flow.calls.each_with_index do |instruction, call|
             target = case instruction
                      when AST::CallInstruction         then {:function, instruction.func_idx}
                      when AST::CallIndirectInstruction then {:type, canonical(instruction.type_idx)}
                      end
-            (@callers[target] ||= [] of {UInt32, Int32}) << {caller, call} if target
+            (@callers[target] ||= [] of {UInt32, Int32}) << {@imports + i, call} if target
           end
         end
       end
 
       private def mark : Nil
-        {BOUNDARY, UNSWITCHABLE, BOUNDED}.each do |marker|
-          index = @exports[marker]? || next
-          @callers[{:function, index}]?.try &.each do |caller, _|
-            function = @functions[caller - @imports]
-            case marker
-            when BOUNDARY then function.boundary = true
-            when BOUNDED  then function.bounded = true
-            else               function.unswitchable = true
-            end
+        each_caller(BOUNDARY, &.boundary=(true))
+        each_caller(ALLOCATES, &.allocates=(true))
+      end
+
+      private def each_caller(marker : String, & : Function ->) : Nil
+        index = @exports[marker]? || return
+        @callers[{:function, index}]?.try &.each { |caller, _| yield @functions[caller - @imports] }
+      end
+
+      # Adds safepoints that call the given function. Returns the functions with some.
+      private def add_safepoints(safepoint : UInt32?) : Array(UInt32)
+        changed = [] of UInt32
+        return changed unless safepoint
+        allocating = find_allocating
+        starts = Cycles.find(edges(allocating)) | started_by_runtime
+        @functions.each_with_index do |function, i|
+          index = @imports + i
+          next if !allocating.includes?(index) || function.boundary? || function.allocates?
+          loops = Set(UInt64).new
+          each_allocation(function, allocating) do |block|
+            function.flow.loop_of(block).try { |found| loops << found.instruction.object_id }
           end
+          next if loops.empty? && !starts.includes?(index)
+          body = in_loops(function.body, loops, safepoint)
+          body = [safepoint(safepoint)] + body if starts.includes?(index)
+          @functions[i] = function.with(body)
+          changed << index
+        end
+        changed
+      end
+
+      # Yields the blocks of a function in which something is allocated, or in which
+      # an exception ends up.
+      private def each_allocation(function : Function, allocating : Set(UInt32), & : Int32 ->) : Nil
+        doomed = function.flow.doomed
+        function.flow.calls.each_with_index do |call, number|
+          block = function.places[number]
+          yield block if !doomed[block] && targets(call).any? { |target| allocating.includes?(target) }
+        end
+        function.flow.catches.each { |block| yield block unless doomed[block] }
+      end
+
+      # Functions that allocate memory for objects, or call one that does.
+      private def find_allocating : Set(UInt32)
+        allocating = Set(UInt32).new
+        @functions.each_with_index do |function, i|
+          catches = !function.boundary? && function.flow.catches.any? { |block| !function.flow.doomed[block] }
+          allocating << @imports + i if function.allocates? || catches
+        end
+        # Initializers allocate only once.
+        @exports[ONCE]?.try { |index| allocating.delete(index) }
+        each_leading_to(allocating.to_a) do |caller, function, call|
+          next if function.boundary? || caller == @exports[ONCE]? || function.flow.doomed[function.places[call]]
+          allocating.add?(caller)
+        end
+        allocating
+      end
+
+      # What allocating functions call to allocate.
+      private def edges(allocating : Set(UInt32)) : Array(Array(UInt32))
+        Array.new(@types.size) do |index|
+          next [] of UInt32 if index < @imports || !allocating.includes?(index.to_u32)
+          function = @functions[index - @imports]
+          next [] of UInt32 if function.allocates?
+          found = Set(UInt32).new
+          function.flow.calls.each_with_index do |call, number|
+            next if function.flow.doomed[function.places[number]]
+            targets(call).each { |target| found << target if allocating.includes?(target) }
+          end
+          found.to_a
         end
       end
 
-      # Marks all functions that lead to one that interrupts, as far as the block
-      # returns true for their calls.
-      private def spread(kind : Kind, & : UInt32, Int32 -> Bool) : Nil
-        leaf = @exports[kind.switch? ? SWITCH : COLLECT]? || return
-        pending = [leaf]
-        @kinds[leaf] |= kind
+      # The host can start these again and again.
+      private def started_by_runtime : Set(UInt32)
+        started = Set(UInt32).new
+        @functions.each { |function| function.flow.calls.each { |call| started.concat(targets(call)) } if function.boundary? }
+        started
+      end
+
+      private def in_loops(body : AST::Expression, loops : Set(UInt64), safepoint : UInt32) : AST::Expression
+        return body if loops.empty?
+        body.map do |instruction|
+          case instruction
+          when AST::BlockInstruction
+            content = in_loops(instruction.body, loops, safepoint)
+            content = [safepoint(safepoint)] + content if loops.includes?(instruction.object_id)
+            AST::BlockInstruction.new(instruction.opcode, instruction.block_type, content)
+          when AST::TryTableInstruction
+            AST::TryTableInstruction.new(instruction.block_type, instruction.catches, in_loops(instruction.body, loops, safepoint))
+          else
+            instruction
+          end.as(Instruction)
+        end
+      end
+
+      private def safepoint(function : UInt32) : Instruction
+        content = [
+          AST::VarInstruction.new(AST::Opcode::GlobalGet, @due), AST::SimpleInstruction.new(AST::Opcode::I32Eqz),
+          AST::BrInstruction.new(AST::Opcode::BrIf, 0_u32), AST::CallInstruction.new(function),
+        ] of Instruction
+        AST::BlockInstruction.new(AST::Opcode::Block, AST::BlockType.empty, content)
+      end
+
+      # Marks the given functions and all that lead to one of them.
+      private def spread(kind : Kind, functions : Array(UInt32)) : Nil
+        functions.each { |index| @kinds[index] |= kind }
+        each_leading_to(functions) do |caller, function|
+          next if @kinds[caller].includes?(kind) || function.boundary?
+          # Memory is allocated anywhere, also where nothing is prepared.
+          raise BuildError.new("BUG: allocating memory can be interrupted") if function.allocates?
+          @kinds[caller] |= kind
+        end
+      end
+
+      # Yields the callers of functions, and continues with those for which the block
+      # does not return a falsey value.
+      private def each_leading_to(functions : Array(UInt32), & : UInt32, Function, Int32 -> _) : Nil
+        pending = functions.dup
         reached = Set(UInt32).new
         while index = pending.pop?
+          # Whoever calls this is not affected.
+          next if index == @exports[ONCE]?
           targets = [{:function, index}]
           type = canonical(@types[index])
           # Calling a type counts once there is one such function.
           targets << {:type, type} if @tables[type]?.try(&.includes?(index)) && reached.add?(type)
           targets.each do |target|
-            @callers[target]?.try &.each do |caller, call|
-              function = @functions[caller - @imports]
-              next if @kinds[caller].includes?(kind) || function.boundary? || kind.switch? && function.unswitchable?
-              next unless yield caller, call
-              @kinds[caller] |= kind
-              pending << caller
-            end
+            @callers[target]?.try &.each { |caller, call| pending << caller if yield caller, @functions[caller - @imports], call }
           end
-        end
-      end
-
-      # Whether garbage is not collected during a call: when an exception is raised
-      # afterwards in any case, and only little is allocated until then.
-      private def deferred?(caller : UInt32, call : Int32, kinds : Array(Kind)) : Bool
-        function = @functions[caller - @imports]
-        return false unless function.flow.doomed[function.places[call]]
-        targets = targets(function.flow.calls[call])
-        targets.any? { |target| kinds[target].collect? } && targets.all? { |target| bounded?(target, kinds) }
-      end
-
-      # Whether a function calls what may collect garbage only a limited number of
-      # times, and never lets other fibers run.
-      private def bounded?(index : UInt32, kinds : Array(Kind)) : Bool
-        return false if kinds[index].switch?
-        return true if !kinds[index].collect? || leaf(index)
-        known = @bounded[index]?
-        return known unless known.nil?
-        # Functions that call themselves are not.
-        @bounded[index] = false
-        function = @functions[index - @imports]
-        return @bounded[index] = true if function.bounded?
-        @bounded[index] = function.flow.calls.each_with_index.all? do |instruction, call|
-          targets = targets(instruction)
-          next true unless targets.any? { |target| kinds[target].collect? }
-          !function.flow.repeated[function.places[call]] && targets.all? { |target| bounded?(target, kinds) }
         end
       end
     end

@@ -10,24 +10,34 @@ module Awsm::Bindgen
     # the same.
     #
     # To continue, the function is called again. If the state says so, it
-    # restores its variables, and jumps to the call with the number. As WebAssembly
+    # jumps to the call with the number, and restores its variables. As WebAssembly
     # can only jump to the end of a block that it is in, whatever comes before a call
     # is put into a block:
     #
     # ```text
     # block                       block
-    #   A                           (br_if to the inner end, or br_table to several)
-    #   call $f                     A
-    #   B                         end
-    # end                         call $f
-    #                             (leave if the call was interrupted)
-    #                             B
-    #                           end
+    #   A                           block
+    #   call $f                       block
+    #   B                               (br_if to the inner end, or br_table to several)
+    # end                               A
+    #                                   br 1
+    #                                 end
+    #                                 (restore variables)
+    #                               end
+    #                               call $f
+    #                               (leave if the call was interrupted)
+    #                               B
+    #                             end
     # ```
+    #
+    # Variables are only saved after calls, and restored before them, if they are needed
+    # then. Otherwise they would be in use, and occupy registers, in code that has
+    # nothing to do with them.
     #
     # Blocks and loops with calls are jumped to in the same way, and jump on inside.
     # In what the function normally does, it only gets to read the state at its
-    # start, after calls, and at the start of some blocks.
+    # start, after calls, and at the start of some blocks. Where these start with a
+    # safepoint (see `Program`), one check is enough for both.
     class Rewriter
       private alias Instruction = AST::Instruction
       private alias Expression = AST::Expression
@@ -36,16 +46,28 @@ module Awsm::Bindgen
 
       # The most places to jump to in one block, as blocks must not be nested too
       # deeply.
-      private MAX_LANDINGS = 500
+      private MAX_LANDINGS = 250
+
+      # The most places to leave a function at, each of which is a block around all of it.
+      private MAX_EXITS = 100
 
       # A call or block, with its operands before it.
       private record Place, operands : Array(Type), numbers : Range(Int32, Int32), kind : Program::Kind?
 
       # A block of the new code that can be jumped to the end of.
       private class Label
-        getter depth : Int32
+        property depth : Int32
 
-        def initialize(@depth : Int32)
+        def initialize(@depth : Int32 = 0)
+        end
+      end
+
+      # Where the function is left after some calls, and the variables to save there.
+      private class Exit
+        getter saved : Set(UInt32)
+        property! label : Label
+
+        def initialize(@saved : Set(UInt32))
         end
       end
 
@@ -53,7 +75,7 @@ module Awsm::Bindgen
       private record Target, numbers : Range(Int32, Int32), label : Label
 
       # Code that jumps to where a function was interrupted. That at the start of
-      # the function also restores its variables. `falls` is whether the code after it
+      # the function also finds out where that was. `falls` is whether the code after it
       # may be the right place, too.
       private record Dispatch, targets : Array(Target), entry : Bool, falls : Bool = false
 
@@ -74,7 +96,14 @@ module Awsm::Bindgen
         # Variables for operands, by type, and how many are in use.
         @temporaries = {} of Type => Array(UInt32)
         @used = Hash(Type, Int32).new(0)
-        @saved = [] of UInt32
+        # Where each variable is saved, after the number of the call, and the size of
+        # everything.
+        @slots = {} of UInt32 => Int32
+        @size = 4
+        # The variables that are needed after a call, by its number.
+        @live = {} of Int32 => Set(UInt32)
+        # By the number of the call.
+        @exits = {} of Int32 => Exit
         # Parts of blocks that have too many places to jump to. They are blocks of
         # their own, which branches do not know about.
         @groups = Set(UInt64).new
@@ -82,37 +111,44 @@ module Awsm::Bindgen
 
       def rewrite : AST::Function
         find_places
-        live = @flow.live_after(@calls, @locals.size)
-        @locals.each_index { |i| @saved << i.to_u32 if live[i] }
+        find_exits
         @call_number = add_local(Type::I32)
         @frame = add_local(Type::I32)
 
-        # The code for restoring variables is in the middle, but not all of them are
-        # known before the end.
-        @restore = [] of Instruction
+        # This is in the middle, but the size is not known before the end.
+        @resume = [] of Instruction
         enter_label { |outside| @labels << outside; @body = body }
-        restore(@restore)
+        resume(@resume)
         AST::Function.new(@function.type_idx, @locals[@params.size..], @body)
       end
 
       @call_number = 0_u32
       @frame = 0_u32
-      @restore = [] of Instruction
+      @resume = [] of Instruction
       @body = [] of Instruction
 
       private def body : Expression
-        content = enter_label do |leave|
-          @leave = leave
-          sequence(@function.body, Dispatch.new([] of Target, entry: true))
-        end
-        content << simple(Op::Return)
-        body = [AST::BlockInstruction.new(Op::Block, AST::BlockType.value(Type::I32), content)] of Instruction
-        save(body)
+        content = enter_label { leave(@exits.values.uniq!) }
+        body = [AST::BlockInstruction.new(Op::Block, AST::BlockType.empty, content)] of Instruction
+        finish(body)
         @results.each { |type| body << zero(type) }
         body
       end
 
-      @leave : Label?
+      # Generates the function in a block for each exit. The number of the call is on
+      # the stack after each.
+      private def leave(exits : Array(Exit)) : Expression
+        unless exit = exits.pop?
+          return sequence(@function.body, Dispatch.new([] of Target, entry: true)) << simple(Op::Return)
+        end
+        content = enter_label do |label|
+          exit.label = label
+          leave(exits)
+        end
+        output = [AST::BlockInstruction.new(Op::Block, AST::BlockType.value(Type::I32), content)] of Instruction
+        save(output, exit)
+        output << branch(Op::Br, @nesting[1])
+      end
 
       # Yields a new label for the code that the block generates.
       private def enter_label(& : Label -> T) : T forall T
@@ -126,6 +162,24 @@ module Awsm::Bindgen
       private def add_local(type : Type) : UInt32
         @locals << type
         @locals.size.to_u32 - 1
+      end
+
+      # Groups calls after which the same variables are needed.
+      private def find_exits : Nil
+        live = @flow.live_after(@calls)
+        exits = {} of Array(UInt32) => Exit
+        rest = nil
+        @calls.each do |call|
+          number = @places[@flow.calls[call].object_id].numbers.begin
+          @live[number] = live[call].to_set
+          exit = exits[live[call]]?
+          if !exit && exits.size == MAX_EXITS
+            # Those that remain share one, which saves more than each needs.
+            exit = rest ||= Exit.new(Set(UInt32).new)
+            exit.saved.concat(live[call])
+          end
+          @exits[number] = exit || (exits[live[call]] = Exit.new(@live[number].dup))
+        end
       end
 
       # Numbers the calls, and finds blocks that have some.
@@ -163,7 +217,11 @@ module Awsm::Bindgen
 
       # What is before a place to jump to: `start` is the position of the first
       # instruction after it, and `operands` are the types of what is on the stack.
-      private record Landing, start : Int32, place : Place, operands : Array(Type), selector : UInt32?
+      private record Landing, start : Int32, place : Place, operands : Array(Type), selector : UInt32?, call : Bool do
+        def call? : Bool
+          call
+        end
+      end
 
       private def landings(body : Expression) : Array(Landing)
         landings = [] of Landing
@@ -172,7 +230,7 @@ module Awsm::Bindgen
           place = @places[instruction.object_id]?
           if place
             start, selector = place.kind ? {i, nil} : operand_start(body, i, first)
-            landings << Landing.new(start, place, place.operands[0, place.operands.size - (i - start)], selector)
+            landings << Landing.new(start, place, place.operands[0, place.operands.size - (i - start)], selector, !block?(instruction))
             first = i + 1
           end
         end
@@ -198,17 +256,26 @@ module Awsm::Bindgen
 
       # Generates the code for the content of a block.
       private def sequence(body : Expression, dispatch : Dispatch?) : Expression
+        if dispatch && @program.safepoint?(body)
+          # When a function continues, safepoints are entered, too. So what they check
+          # is all that has to be checked here.
+          gate = body.first(Program::GATE).map { |instruction| relocate(instruction).as(Instruction) }
+          return gate + sequence(body[Program::GATE..], dispatch)
+        end
         landings = landings(body)
         if landings.size > MAX_LANDINGS && (grouped = group(body, landings))
           return sequence(grouped, dispatch)
         end
 
         # The code before each place is in a block, which has the code before
-        # the previous place in it.
-        labels = landings.map { Label.new(0) }
-        base = @nesting.size
-        landings.each_index { |i| @nesting << (labels[i] = Label.new(base + landings.size - 1 - i)) }
-        labels.each { |label| @nesting[label.depth] = label }
+        # the previous place in it. Another block around it leads past what restores
+        # variables.
+        labels = landings.map { Label.new }
+        skips = landings.map { |landing| Label.new if restores?(landing) && landing.place.kind.nil? }
+        (landings.size - 1).downto(0) do |i|
+          skips[i].try { |skip| push(skip) }
+          push(labels[i])
+        end
         output = [] of Instruction
 
         first = landings.first?
@@ -217,7 +284,7 @@ module Awsm::Bindgen
         if dispatch
           targets = landings.map_with_index { |landing, i| Target.new(landing.place.numbers, labels[i]) }
           # Without anything before the first place, that is where to go otherwise.
-          falls = inherits || first && first.start == 0 && first.place.kind.nil?
+          falls = inherits || first && first.start == 0 && first.place.kind.nil? && skips[0].nil?
           targets.shift if falls
           dispatch = Dispatch.new(dispatch.targets + targets, dispatch.entry, dispatch.falls || !!falls)
           unless inherits
@@ -236,16 +303,22 @@ module Awsm::Bindgen
           instruction = body[landing.place.kind ? position : landing_index(body, landing)]
           values = landing.operands.reverse.map { |type| temporary(type) }.reverse!
           values.reverse_each { |local| output << local(Op::LocalSet, local) }
-          keep(instruction, landing, values)
-          if kind = landing.place.kind
+          needed = keep(instruction, landing, values)
+          if landing.place.kind
             output << i32(LEAVING) << global(Op::GlobalSet, @globals.state)
             output << i32(landing.place.numbers.begin)
-            output << branch(Op::Br, @leave.not_nil!)
+            output << branch(Op::Br, @exits[landing.place.numbers.begin].label)
           end
+          skips[i].try { |skip| output << branch(Op::Br, skip) }
           @nesting.pop
           output = [AST::BlockInstruction.new(Op::Block, AST::BlockType.empty, output)] of Instruction unless output.empty?
+          restore(output, needed)
+          if skips[i]
+            @nesting.pop
+            output = [AST::BlockInstruction.new(Op::Block, AST::BlockType.empty, output)] of Instruction
+          end
           values.each { |local| output << local(Op::LocalGet, local) }
-          if kind
+          if landing.place.kind
             output << i32(0) << global(Op::GlobalSet, @globals.state)
             position += 1
           else
@@ -270,6 +343,18 @@ module Awsm::Bindgen
         output
       end
 
+      private def push(label : Label) : Nil
+        label.depth = @nesting.size
+        @nesting << label
+      end
+
+      # Whether anything is needed after jumping to a place.
+      private def restores?(landing : Landing) : Bool
+        return true unless landing.operands.empty? && landing.selector.nil?
+        live = @live[landing.place.numbers.begin]? if landing.place.numbers.size == 1 && landing.call?
+        !live.nil? && !live.empty?
+      end
+
       private def landing_index(body : Expression, landing : Landing) : Int32
         (landing.start...body.size).find! { |i| @places[body[i].object_id]?.try(&.numbers) == landing.place.numbers }
       end
@@ -278,26 +363,27 @@ module Awsm::Bindgen
         instruction.is_a?(AST::BlockInstruction | AST::TryTableInstruction)
       end
 
-      # Sees to it that operands which are needed later are saved.
-      private def keep(instruction : Instruction, landing : Landing, values : Array(UInt32)) : Nil
-        landing.selector.try { |local| save_local(local) }
-        needed = values.size
+      # Sees to it that operands which are needed later are saved. Returns what is needed
+      # after jumping to the place.
+      private def keep(instruction : Instruction, landing : Landing, values : Array(UInt32)) : Set(UInt32)
+        needed = Set(UInt32).new
+        landing.selector.try { |local| needed << local }
+        count = values.size
         case instruction
         when AST::CallInstruction
           unless landing.place.kind
-            needed -= @context.function_type(instruction.func_idx).params.size - (landing.place.operands.size - values.size)
+            count -= @context.function_type(instruction.func_idx).params.size - (landing.place.operands.size - values.size)
           end
         when AST::CallIndirectInstruction
           repeated = landing.place.operands.size - values.size
           # The selector is the last operand.
-          save_local(values.last) if repeated == 0
-          needed -= @module.types.func_type(instruction.type_idx).params.size + 1 - repeated
+          needed << values.last if repeated == 0
+          count -= @module.types.func_type(instruction.type_idx).params.size + 1 - repeated
         end
-        values.first(needed).each { |local| save_local(local) }
-      end
-
-      private def save_local(local : UInt32) : Nil
-        @saved << local unless @saved.includes?(local)
+        needed.concat(values.first(count))
+        landing.place.numbers.each { |number| @exits[number].saved.concat(needed) }
+        needed.concat(@live[landing.place.numbers.begin]) if landing.call?
+        needed
       end
 
       # A variable that is not in use, for an operand.
@@ -384,9 +470,8 @@ module Awsm::Bindgen
 
       # Leaves the function if the last call was interrupted.
       private def check(output : Expression, number : Int32) : Nil
-        output << global(Op::GlobalGet, @globals.state)
-        content = enter_label { [i32(number), branch(Op::Br, @leave.not_nil!)] of Instruction }
-        output << AST::IfInstruction.new(AST::BlockType.empty, content, [] of Instruction)
+        output << i32(number) << global(Op::GlobalGet, @globals.state)
+        output << branch(Op::BrIf, @exits[number].label) << simple(Op::Drop)
       end
 
       # Jumps to where the function was interrupted, if it was.
@@ -401,8 +486,8 @@ module Awsm::Bindgen
           code = [global(Op::GlobalGet, @globals.state), simple(Op::I32Eqz), branch(Op::BrIf, skip)] of Instruction
           if dispatch.entry
             # This is filled in later.
-            restoring = AST::BlockInstruction.new(Op::Block, AST::BlockType.empty, @restore)
-            code << restoring
+            resuming = AST::BlockInstruction.new(Op::Block, AST::BlockType.empty, @resume)
+            code << resuming
           end
           jump(code, targets, skip)
           code
@@ -420,46 +505,50 @@ module Awsm::Bindgen
         code << AST::BrTableInstruction.new(table, depth(skip))
       end
 
-      # The offset of each saved variable after the number of the call, and the size
-      # of everything.
-      private def layout : {Array({UInt32, Type, Int32}), Int32}
-        offset = 4
-        entries = @saved.map do |local|
-          type = @locals[local]
-          size = case type
+      # Where a variable is saved.
+      private def slot(local : UInt32) : Int32
+        @slots[local] ||= begin
+          size = case type = @locals[local]
                  when .i32?, .f32? then 4
                  when .i64?, .f64? then 8
                  when .v128?       then 16
                  else                   raise BuildError.new("a variable of type #{type} is in use during a call that may be interrupted, which is not supported")
                  end
-          {local, type, offset}.tap { offset += size }
+          @size.tap { @size += size }
         end
-        {entries, offset}
       end
 
-      # Saves the variables on top of those of the functions that it called. The
-      # number of the call is on the stack.
-      private def save(output : Expression) : Nil
-        entries, size = layout
+      # Saves variables on top of those of the functions that it called.
+      private def save(output : Expression, exit : Exit) : Nil
         output << local(Op::LocalSet, @call_number)
-        output << global(Op::GlobalGet, @globals.frames) << local(Op::LocalTee, @frame)
-        output << i32(size) << simple(Op::I32Add) << global(Op::GlobalSet, @globals.frames)
-        # They must not get to the stack that is in memory.
+        output << global(Op::GlobalGet, @globals.frames) << local(Op::LocalSet, @frame)
+        exit.saved.each do |local|
+          output << local(Op::LocalGet, @frame) << local(Op::LocalGet, local) << access(@locals[local], slot(local), store: true)
+        end
+      end
+
+      # Saves the number of the call, and keeps what has been saved.
+      private def finish(output : Expression) : Nil
+        output << local(Op::LocalGet, @frame) << local(Op::LocalGet, @call_number) << access(Type::I32, 0, store: true)
+        output << local(Op::LocalGet, @frame) << i32(@size) << simple(Op::I32Add) << global(Op::GlobalSet, @globals.frames)
+        # They must not have got to the stack that is in memory.
         output << global(Op::GlobalGet, @globals.frames) << global(Op::GlobalGet, @globals.stack_pointer) << simple(Op::I32GtU)
         output << AST::IfInstruction.new(AST::BlockType.empty, [AST::CallInstruction.new(@globals.overflow)] of Instruction, [] of Instruction)
-        output << local(Op::LocalGet, @frame) << local(Op::LocalGet, @call_number) << access(Type::I32, 0, store: true)
-        entries.each do |local, type, offset|
-          output << local(Op::LocalGet, @frame) << local(Op::LocalGet, local) << access(type, offset, store: true)
+      end
+
+      # Restores variables, once `resume` has been done.
+      private def restore(output : Expression, locals : Set(UInt32)) : Nil
+        return if locals.empty?
+        output << global(Op::GlobalGet, @globals.frames) << local(Op::LocalSet, @frame)
+        locals.each do |local|
+          output << local(Op::LocalGet, @frame) << access(@locals[local], slot(local), store: false) << local(Op::LocalSet, local)
         end
       end
 
-      private def restore(output : Expression) : Nil
-        entries, size = layout
-        output << global(Op::GlobalGet, @globals.frames) << i32(size) << simple(Op::I32Sub)
+      # Finds out which call to continue with.
+      private def resume(output : Expression) : Nil
+        output << global(Op::GlobalGet, @globals.frames) << i32(@size) << simple(Op::I32Sub)
         output << local(Op::LocalTee, @frame) << global(Op::GlobalSet, @globals.frames)
-        entries.each do |local, type, offset|
-          output << local(Op::LocalGet, @frame) << access(type, offset, store: false) << local(Op::LocalSet, local)
-        end
         output << local(Op::LocalGet, @frame) << access(Type::I32, 0, store: false) << global(Op::GlobalSet, @globals.state)
       end
 

@@ -66,7 +66,7 @@ class Writer
         (global $state (export "state") (export "__awsm_state") (mut i32) (i32.const 0))
         (global $frames (export "frames") (export "__awsm_frames") (mut i32) (i32.const 1024))
         (global $limit (export "__awsm_limit") (mut i32) (i32.const 1024))
-        (global $quiet (export "__awsm_quiet") (mut i32) (i32.const 0))
+        (global $due (export "__awsm_due") (mut i32) (i32.const 0))
         (global $sp (export "__stack_pointer") (mut i32) (i32.const 0x400000))
         (global $interruptions (export "interruptions") (mut i32) (i32.const 0))
         ;; Nothing runs forever, and functions do not call each other too often.
@@ -76,13 +76,15 @@ class Writer
         (func $switch (export "__awsm_switch"))
         (func $collect (export "__awsm_collect"))
         (func $boundary (export "__awsm_boundary"))
-        (func $unswitchable (export "__awsm_unswitchable"))
-        (func $bounded (export "__awsm_bounded"))
+        (func $allocates (export "__awsm_allocates"))
+        ;; Garbage is collected at every safepoint after something was allocated.
+        (func $safepoint (export "__awsm_safepoint")
+          (global.set $due (i32.const 0))
+          (call $collect))
         (func $overflow (export "__awsm_overflow") (unreachable))
         (func $allocate
-          (block $quiet
-            (br_if $quiet (global.get $quiet))
-            (call $collect)))
+          (call $allocates)
+          (global.set $due (i32.const 1)))
         (func $burn
           (block $left
             (br_if $left (i32.gt_s (global.get $fuel) (i32.const 0)))
@@ -100,6 +102,7 @@ class Writer
                   (br_if $done (i32.eqz (global.get $state)))
                   (global.set $interruptions (i32.add (global.get $interruptions) (i32.const 1)))
                   (global.set $state (i32.const 1))
+                  (global.set $due (i32.const 1))
                   (br $again)))
               (return (local.get $result)))
             (unreachable))
@@ -113,9 +116,8 @@ class Writer
     @result = result
     @labels.clear
     @budget = final ? 60 : 40
-    marker = "(call $bounded)" if !final && @random.rand(8) == 0
     @output << "(func #{name} #{params.map { |type| "(param #{type})" }.join(' ')} #{result ? "(result #{result})" : ""}\n"
-    @output << "(local #{@locals[params.size..].join(' ')})\n#{marker}\n(call $burn)\n"
+    @output << "(local #{@locals[params.size..].join(' ')})\n(call $burn)\n"
     @output << "(call $switch)\n" if final
     sequence(3, @random.rand(2..5))
     # Every variable counts.
@@ -150,7 +152,7 @@ class Writer
     case choice
     when 0, 1 then set
     when 2    then @output << "(call $switch)\n"
-    when 3    then @output << "(call $allocate)\n"
+    when 3    then @output << (@random.rand(4) == 0 ? "(call $collect)\n" : "(call $allocate)\n")
     when 4
       type = TYPES.sample(@random)
       @output << log(type, expression(type, 2)) << '\n'
@@ -224,7 +226,7 @@ class Writer
     end
   end
 
-  # Raises after something that may put off collecting garbage.
+  # Raises after something that may allocate.
   private def raising(depth : Int32) : Nil
     skip = name("s")
     @output << "(block #{skip} (br_if #{skip} #{condition})\n"
@@ -243,7 +245,7 @@ class Writer
     end
   end
 
-  # Catches exceptions. What a landing pad does comes afterwards. One variable is only
+  # Catches exceptions. One variable is only
   # needed if there is an exception.
   private def catching(depth : Int32) : Nil
     caught, done = name("h"), name("d")
@@ -255,7 +257,6 @@ class Writer
     raising(depth) if @random.rand(2) == 0
     @output << ")\n(br #{done}))\n"
     @output << "(call $log)\n" unless all
-    @output << "(i32.const 0) (global.set $quiet)\n"
     @output << log(@locals[kept], "(local.get #{kept})") << '\n'
     sequence(depth - 1, @random.rand(0..2))
     @output << ")\n(local.set #{kept} #{constant(@locals[kept])})\n"

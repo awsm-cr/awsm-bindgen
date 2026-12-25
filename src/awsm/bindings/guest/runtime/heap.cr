@@ -37,8 +37,13 @@ module Awsm::Bindings::Runtime
     private MAX_GROWTH = 256_u32
 
     # Collecting garbage is worth it after this many bytes. With `-Dgc_stress`, it is
-    # done all the time, to find out whether it is right.
-    private MIN_THRESHOLD = {{ flag?(:gc_stress) ? 4096_u32 : 2097152_u32 }}
+    # done all the time, to find out whether it is right: after every few kilobytes, or
+    # after as many bytes as `-Dgc_stress=BYTES` says.
+    private MIN_THRESHOLD = {% if bytes = flag?(:gc_stress) %}
+                              {{ (bytes == true ? 4096 : bytes).id }}_u32
+                            {% else %}
+                              2097152_u32
+                            {% end %}
 
     struct Block
       # The address, and how many units there are.
@@ -242,8 +247,6 @@ module Awsm::Bindings::Runtime
           end
         end
         if (block = cache.value.blocks).null?
-          # Afterwards, there may be free objects.
-          next if collect?
           block = take(1_u32)
           return false if block.null?
           size = cache.value.size
@@ -259,7 +262,6 @@ module Awsm::Bindings::Runtime
     private def self.allocate_large(size : UInt32, atomic : Bool) : Void*
       return Pointer(Void).null if size > UInt32::MAX - UNIT
       units = (size &+ UNIT &- 1) >> UNIT_BITS
-      collect?
       block = take(units)
       return Pointer(Void).null if block.null?
       count(units << UNIT_BITS)
@@ -272,6 +274,7 @@ module Awsm::Bindings::Runtime
     private def self.count(bytes : UInt32) : Nil
       @@allocated = @@allocated > UInt32::MAX &- bytes ? UInt32::MAX : @@allocated &+ bytes
       @@total &+= bytes
+      Machine.due = 1 if @@allocated >= @@threshold
     end
 
     # Collects garbage if it is time for that and possible.
@@ -283,16 +286,7 @@ module Awsm::Bindings::Runtime
     # Returns null if there is no more.
     private def self.take(units : UInt32) : Block*
       block = find(units)
-      if block.null?
-        unless grow(units)
-          # This is the last chance.
-          return block unless Collector.collect
-          block = find(units)
-          return block unless block.null?
-          return block unless grow(units)
-        end
-        block = find(units)
-      end
+      block = find(units) if block.null? && grow(units)
       block
     end
 

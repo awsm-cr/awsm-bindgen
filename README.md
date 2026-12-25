@@ -188,11 +188,13 @@ Exceptions, fibers and garbage collection work as in other Crystal programs, on 
 - Functions that are not `async` can use fibers, too, and wait for them and for time to pass. But the Component Model does not let them wait for the host: an `async` import or a stream that is not ready raises `Awsm::Bindings::WouldBlockError`. Fibers that are left when they return continue during the next call.
 - Fibers of `async` functions sleep by means of `wasi:clocks@0.3.0`, which becomes an import if a program does that.
 
-WebAssembly has no way to look into running functions or to switch between them. So `awsm-bindgen build` changes all functions during which garbage may be collected or other fibers may run: they can save their variables in memory, return, and continue later. This makes components 4 to 8 % larger. Functions that neither allocate nor wait, nor call others that do, are left as they are. A loop in a function that does can be slower: a sort of an array took 15 % longer, and a sieve that was inlined into such a function 1.5 times as long. Put a loop that has to be fast into a function of its own, with `@[NoInline]`.
+WebAssembly has no way to look into running functions or to switch between them. So `awsm-bindgen build` changes the functions in which a fiber may have to wait or garbage may be collected: they can save their variables in memory, return, and continue later. Garbage is only collected in loops that allocate memory, in recursive functions that do, and where functions that the host calls begin. All other functions stay as they are, and loops in changed functions that need none of this are moved to functions of their own, so they are as fast as without it. What remains is a check in each round of a loop that allocates, and one at the start of changed functions. It is noticeable where these do little else, as in a loop that builds short strings.
 
 ### Limits
 
 - Fibers have a stack of 256 KiB, or what `-Dfiber_stack=BYTES` says. The main one, for functions that are not `async`, has 1 MiB.
+- Garbage of code without loops or recursion stays until the next place where it can be collected, so memory can grow by that much. The same is true for what is allocated in a `drop`.
+- An object is garbage as soon as nothing will use it any more, even if a variable that refers to it still exists. So its `finalize` can be called, and a `WeakRef` to it become empty, before the end of the method.
 - No fiber can wait in the `drop` of a resource, or while a constant or class variable is initialized. This ends the instance.
 - There are no backtraces, signals, processes, pipes, sockets or threads.
 - C libraries other than PCRE2 have to be built for WebAssembly and passed with `--link-flags`, as in `--link-flags='-L lib -lz'`. Crystal's standard library needs OpenSSL for `Digest`, zlib for `Compress`, GMP for `Big`, libyaml and libxml2.

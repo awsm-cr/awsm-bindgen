@@ -13,17 +13,31 @@ private def program(functions : String) : Awsm::AST::Module
       (global $state (export "__awsm_state") (mut i32) (i32.const 0))
       (global $frames (export "__awsm_frames") (mut i32) (i32.const 1024))
       (global $limit (export "__awsm_limit") (mut i32) (i32.const 1024))
-      (global $quiet (export "__awsm_quiet") (mut i32) (i32.const 0))
+      (global $due (export "__awsm_due") (export "due") (mut i32) (i32.const 0))
       (global $sp (export "__stack_pointer") (mut i32) (i32.const 65536))
       (global (export "interruptions") (mut i32) (i32.const 0))
-      (global (export "quiet") (mut i32) (i32.const 0))
       (tag $e (param i32))
-      (table funcref (elem $double $throw))
+      (table funcref (elem $double $throw $initializer))
       (func $switch (export "__awsm_switch"))
       (func $collect (export "__awsm_collect"))
       (func $boundary (export "__awsm_boundary"))
-      (func $unswitchable (export "__awsm_unswitchable"))
-      (func $bounded (export "__awsm_bounded"))
+      (func $allocates (export "__awsm_allocates"))
+      (func $safepoint (export "__awsm_safepoint")
+        (global.set $due (i32.const 0))
+        (call $collect))
+      (func $once (export "__awsm_once") (param i32) (result i32)
+        (call $log (i32.const 100))
+        (call_indirect (type $unary) (local.get 0) (i32.const 2)))
+      (func $uninterrupted (export "__awsm_once_uninterrupted") (param i32) (result i32)
+        (call $boundary)
+        (call $log (i32.const 100))
+        (local.get 0))
+      (func $initializer (param i32) (result i32)
+        (call $collect)
+        (local.get 0))
+      (func $allocate
+        (call $allocates)
+        (global.set $due (i32.const 1)))
       (func $overflow (export "__awsm_overflow") (unreachable))
       (func $double (param i32) (result i32)
         (call $switch)
@@ -44,25 +58,25 @@ private def program(functions : String) : Awsm::AST::Module
             (call $log (i32.const -1))
             (global.set 5 (i32.add (global.get 5) (i32.const 1)))
             (global.set $state (i32.const 1))
+            (global.set $due (i32.const 1))
             (br $again)))
-        (global.set 6 (global.get $quiet))
         (local.get $result)))
     WAT
 end
 
-private record Run, result : Int32?, log : Array(Int32), interruptions : Int32, quiet : Bool, frames : Int32
+private record Run, result : Int32?, log : Array(Int32), interruptions : Int32
 
-private def run(mod : Awsm::AST::Module, argument : Int32) : Run
+private def run(mod : Awsm::AST::Module, argument : Int32, due : Bool = false) : Run
   log = [] of Int32
   linker = Awsm::Runtime::Linker.new
   linker.define("env", "log", ->(value : Int32) { log << value unless value == -1; nil })
   instance = Awsm::Runtime::ModuleInstance.new(Awsm::Runtime::Store.new, mod, linker)
+  instance.export?("due").as(Awsm::Runtime::Global).value = Awsm::Value.i32(1) if due
   result = begin
     instance.call("run", [Awsm::Value.i32(argument)])[0].as_i32
   rescue Awsm::Error::Base
   end
-  values = {"interruptions", "quiet"}.map { |name| instance.export?(name).as(Awsm::Runtime::Global).value.as_i32 }
-  Run.new(result, log, values[0], values[1] == 1, 0)
+  Run.new(result, log, instance.export?("interruptions").as(Awsm::Runtime::Global).value.as_i32)
 end
 
 # Checks that a function does the same with and without being interrupted, and
@@ -188,83 +202,175 @@ describe Awsm::Bindgen::Interruption do
     interruptions("(func $test (param $n i32) (result i32) #{calls} (local.get $n))", 1).should eq [1200]
   end
 
-  it "puts off collecting garbage before exceptions" do
-    functions = <<-WAT
-      (func $allocate (call $collect))
+  it "does not interrupt functions that allocate a limited amount" do
+    interruptions(<<-WAT, 1).should eq [0]
+      (func $some (param i32) (result i32)
+        (call $allocate)
+        (call $allocate)
+        (i32.add (local.get 0) (i32.const 1)))
       (func $test (param $n i32) (result i32)
-        (block $fine
-          (br_if $fine (i32.eqz (local.get $n)))
-          (call $allocate)
-          (throw $e (i32.const 1)))
-        (i32.const 5))
+        (call $some (call $some (local.get $n))))
       WAT
-    mod = program(functions)
-    Awsm::Bindgen::Interruption.apply(mod)
-    run(mod, 0).result.should eq 5
-    run(mod, 0).quiet.should be_false
-    interruptions(functions, 0, 1).should eq [0, 0]
   end
 
-  it "keeps putting off collecting garbage when an exception is caught meanwhile" do
-    # `$rescue` does what the code of a landing pad does before it allocates again.
-    functions = <<-WAT
-      (func $rescue (result i32)
-        (block $caught
-          (try_table (catch_all $caught)
-            (throw $e (i32.const 3))))
-        (i32.const 0)
-        (global.set $quiet)
-        (call $log (i32.add (i32.const 100) (global.get $quiet)))
-        ;; This is what allocating does.
-        (block $quiet
-          (br_if $quiet (global.get $quiet))
-          (call $collect))
-        (i32.const 4))
-      (func $raise
-        (throw $e (call $rescue)))
-      (func $test (param $n i32) (result i32)
-        (block $outer (result i32)
-          (try_table (result i32) (catch $e $outer)
-            (block $fine
-              (br_if $fine (i32.eqz (local.get $n)))
-              (call $raise))
-            (call $rescue)))
-        (i32.const 0)
-        (global.set $quiet))
-      WAT
-    mod = program(functions)
+  it "interrupts functions that the runtime calls at their start" do
+    mod = program("(func $test (param $n i32) (result i32) (call $allocate) (i32.add (local.get $n) (i32.const 1)))")
     Awsm::Bindgen::Interruption.apply(mod)
-    deferred = run(mod, 1)
-    deferred.log.should eq [101]
-    deferred.result.should eq 4
-    deferred.interruptions.should eq 0
-    # Whoever catches the exception that this was about lets it be collected again.
-    deferred.quiet.should be_false
-    run(mod, 0).log.should eq [100]
-    run(mod, 0).interruptions.should eq 1
+    run(mod, 3, due: true).should eq Run.new(4, [] of Int32, 1)
+    run(mod, 3).should eq Run.new(4, [] of Int32, 0)
   end
 
-  it "believes functions that say that they allocate only a little" do
-    functions = ->(marker : String) { <<-WAT }
-      (func $allocate
-        #{marker}
+  it "interrupts loops that allocate" do
+    interruptions(<<-WAT, 1, 5).should eq [0, 4]
+      (func $test (param $n i32) (result i32)
+        (local $sum i32)
         (loop $again
-          (call $collect)
-          (br_if $again (i32.const 0))))
+          (call $log (local.get $n))
+          (call $allocate)
+          (local.set $sum (i32.add (local.get $sum) (local.get $n)))
+          (br_if $again (local.tee $n (i32.sub (local.get $n) (i32.const 1)))))
+        (local.get $sum))
+      WAT
+  end
+
+  # The loops do not matter here, but have to do the same in functions of their own.
+  it "moves loops that are not interrupted" do
+    interruptions(<<-WAT, 0, 1, 2, 3, 4, 7).should eq [2, 2, 2, 2, 2, 2]
+      (func $test (param $n i32) (result i32)
+        (local $i i32) (local $sum i64) (local $f f64) (local $unused i32)
+        (local.set $sum (i64.const 1000))
+        (call $switch)
+        (block $done
+          (block $three
+            (loop $one
+              (local.set $unused (local.get $i))
+              (br_if $done (i32.eq (local.get $n) (i32.const 1)))
+              (br_if $three (i32.eq (local.get $n) (i32.const 3)))
+              (local.set $sum (i64.add (local.get $sum) (i64.extend_i32_u (local.get $i))))
+              (local.set $f (f64.add (local.get $f) (f64.const 1.5)))
+              (block
+                (block
+                  (br_table 0 1 3 1 (i32.sub (local.get $n) (i32.const 5))))
+                (call $log (local.get $i)))
+              (br_if $one (i32.lt_u (local.tee $i (i32.add (local.get $i) (i32.const 1))) (i32.const 5))))
+            (call $log (i32.const 50)))
+          (call $log (i32.const 51))
+          (loop $two
+            (loop $inner
+              (local.set $i (i32.sub (local.get $i) (i32.const 1)))
+              (br_if $inner (i32.gt_s (local.get $i) (i32.const 2))))
+            (br_if $done (i32.eqz (local.get $n)))
+            (local.set $n (i32.sub (local.get $n) (i32.const 1)))
+            (br $two)))
+        (loop $long
+          (call $switch)
+          (br_if $long (i32.const 0)))
+        (call $log (local.get $i))
+        (call $log (local.get $n))
+        (i32.add (i32.wrap_i64 (local.get $sum)) (i32.trunc_f64_s (local.get $f))))
+      WAT
+  end
+
+  it "keeps variables of loops that raise exceptions" do
+    interruptions(<<-WAT, 0, 3).should eq [1, 1]
+      (func $test (param $n i32) (result i32)
+        (local $i i32)
+        (loop $long
+          (call $switch)
+          (br_if $long (i32.const 0)))
+        (block $caught (result i32)
+          (try_table (catch $e $caught)
+            (loop $again
+              (local.set $i (i32.add (local.get $i) (i32.const 1)))
+              (block $fine
+                (br_if $fine (i32.ne (local.get $i) (local.get $n)))
+                (throw $e (i32.const 100)))
+              (br_if $again (i32.lt_u (local.get $i) (i32.const 5)))))
+          (i32.const 200))
+        (i32.add (local.get $i)))
+      WAT
+  end
+
+  it "interrupts the outer one of two loops if only that allocates again" do
+    interruptions(<<-WAT, 3).should eq [2]
+      (func $test (param $n i32) (result i32)
+        (local $i i32)
+        (loop $outer
+          (local.set $i (i32.const 3))
+          (block $found
+            (loop $inner
+              (br_if $found (i32.eqz (local.tee $i (i32.sub (local.get $i) (i32.const 1)))))
+              (call $log (local.get $i))
+              (br $inner)))
+          (call $allocate)
+          (br_if $outer (local.tee $n (i32.sub (local.get $n) (i32.const 1)))))
+        (local.get $i))
+      WAT
+  end
+
+  it "interrupts functions that allocate and call themselves" do
+    interruptions(<<-WAT, 0, 3).should eq [0, 14]
       (func $test (param $n i32) (result i32)
         (call $allocate)
-        (throw $e (i32.const 1)))
+        (block $end
+          (br_if $end (i32.eqz (local.get $n)))
+          (return (i32.add
+            (call $test (i32.sub (local.get $n) (i32.const 1)))
+            (call $test (i32.sub (local.get $n) (i32.const 1))))))
+        (i32.const 1))
       WAT
-    interruptions(functions.call(""), 1).should eq [1]
-    interruptions(functions.call("(call $bounded)"), 1).should eq [0]
   end
 
-  it "does not let other fibers run where they must not" do
-    interruptions(<<-WAT, 1).should eq [1]
+  it "does not count what is allocated before an exception" do
+    interruptions(<<-WAT, 0, 1, 3).should eq [0, 0, 0]
       (func $test (param $n i32) (result i32)
-        (call $unswitchable)
-        (call $collect)
+        (loop $again
+          (block $fine
+            (br_if $fine (i32.ne (local.get $n) (i32.const 1)))
+            (call $allocate)
+            (throw $e (i32.const 1)))
+          (br_if $again (i32.gt_s (local.tee $n (i32.sub (local.get $n) (i32.const 1))) (i32.const 1))))
         (i32.const 5))
+      WAT
+  end
+
+  it "interrupts loops in which exceptions are caught" do
+    interruptions(<<-WAT, 1, 4).should eq [0, 3]
+      (func $fail (param $n i32) (result i32)
+        (call $allocate)
+        (throw $e (local.get $n)))
+      (func $attempt (param $n i32) (result i32)
+        (block $caught (result i32)
+          (try_table (result i32) (catch $e $caught)
+            (call $fail (local.get $n)))))
+      (func $test (param $n i32) (result i32)
+        (local $sum i32)
+        (loop $again
+          (local.set $sum (i32.add (local.get $sum) (call $attempt (local.get $n))))
+          (br_if $again (local.tee $n (i32.sub (local.get $n) (i32.const 1)))))
+        (local.get $sum))
+      WAT
+  end
+
+  it "interrupts initializers only if that is possible" do
+    uses = "(func $use (param i32) (result i32) (call $once (local.get 0)))"
+    interruptions(<<-WAT, 4).should eq [0]
+      #{uses}
+      (func $test (param $n i32) (result i32) (call $use (local.get $n)))
+      WAT
+    interruptions(<<-WAT, 4).should eq [2]
+      (func $test (param $n i32) (result i32) (i32.add (call $once (local.get $n)) (call $double (local.get $n))))
+      WAT
+  end
+
+  it "keeps the variables of functions with very many calls" do
+    count = 300
+    interruptions(<<-WAT, 4).should eq [count]
+      (func $test (param $n i32) (result i32)
+        (local #{"i32 " * count})
+        #{(1..count).join('\n') { |i| "(local.set #{i} (call $double (i32.add (local.get $n) (i32.const #{i}))))" }}
+        (local.get $n)
+        #{(1..count).join('\n') { |i| "(i32.mul (i32.const 31)) (i32.add (local.get #{i}))" }})
       WAT
   end
 
