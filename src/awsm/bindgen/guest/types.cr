@@ -198,6 +198,19 @@ module Awsm::Bindgen
       end
     end
 
+    # Whether `#lower` passes the address of the value itself on.
+    def pointer?(type : WIT::Type) : Bool
+      case type
+      when Primitive     then type.string?
+      when WIT::ListType then !type.length && (bytes?(type) || number?(type.element))
+      when WIT::TypeDef
+        original, unit = @plan.original(type, @unit)
+        definition = original.definition
+        definition.is_a?(WIT::Type) && within(unit).pointer?(definition)
+      else false
+      end
+    end
+
     private def pointer(value : String, size : String) : Array(String)
       ["#{memory("address")}(#{value}.to_unsafe)", "#{value}.#{size}"]
     end

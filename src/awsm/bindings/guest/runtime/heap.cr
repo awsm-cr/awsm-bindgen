@@ -265,7 +265,7 @@ module Awsm::Bindings::Runtime
       count(units << UNIT_BITS)
       block.value.prepare(units << UNIT_BITS, 1_u32, atomic)
       object = Pointer(UInt8).new(block.value.start.to_u64!)
-      object.clear(size) unless atomic || block.value.fresh?
+      object.clear(units << UNIT_BITS) unless atomic || block.value.fresh?
       object.as(Void*)
     end
 

@@ -12,6 +12,9 @@ interface work {
   /// Returns after some time without the help of others.
   sleep: async func(milliseconds: u32) -> u32;
 
+  /// Waits for `pause`, and for nothing else.
+  pause: async func(milliseconds: u32) -> u32;
+
   // Runs until `stop` is called, without waiting for anything.
   spin: async func() -> u32;
   stop: func();
@@ -45,8 +48,25 @@ interface work {
     name: func() -> string;
   }
 
+  /// Finalizers must not see references to objects that are gone. Returns how many
+  /// did, and how many were called.
+  weak: async func(count: u32) -> tuple<u32, u32>;
+
   /// How many tokens were not dropped or finalized, and how many there were.
   tokens: func() -> tuple<u32, u32>;
+}
+
+/// Does not look at its arguments before `open` is called.
+interface late {
+  text: async func(value: string) -> u32;
+  bytes: async func(value: list<u8>) -> u32;
+  open: func();
+}
+
+/// Cancels calls of `work`.
+interface impatient {
+  /// Returns the state in which the call ended.
+  pause: async func(milliseconds: u32) -> u32;
 }
 
 world worker {
@@ -57,6 +77,8 @@ world worker {
 /// Tests `work`.
 world boss {
   import work;
+  import late;
+  import impatient;
   /// Returns the number of tests and what went wrong.
   export check: async func() -> tuple<u32, list<string>>;
 }

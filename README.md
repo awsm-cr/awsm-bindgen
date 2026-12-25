@@ -177,7 +177,7 @@ Types and names are the same as for hosts, except:
 - Call `drop` on a resource that is imported, unless it was passed on. Nothing else does.
 - A resource that is exported is a module to include in a class. Its `drop` is called when the last handle is dropped.
 - Always read a `Stream` or `Future` to its end, `close` it, or pass it on. To make one, give a block that returns the next elements each time it is called. `Awsm::Bindings::ErrorContext` has to be dropped, too.
-- `async` functions are called like others, and return when the result is there.
+- `async` functions are called like others, and return when the result is there. Strings and lists are not copied: another fiber must not change them until then.
 - An exception that a function does not rescue is printed and ends the instance, as the host cannot rescue it. Return an `Err` instead.
 
 ### Fibers, exceptions and memory

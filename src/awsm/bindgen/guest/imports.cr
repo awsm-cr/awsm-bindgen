@@ -50,7 +50,12 @@ module Awsm::Bindgen
       result = function.result
       simple = !abi.spill_params? && !abi.spill_result? && params.all? { |type, value| types.lower(type, value) }
       simple &&= result.nil? || !types.lift(result, ["_result"]).nil?
+      # What starts later reads its arguments later. The addresses alone do not keep them,
+      # unless they are in memory.
+      held = function.async? && !abi.spill_params? ? params.select { |type, _| types.pointer?(type) } : [] of {WIT::Type, String}
+      simple &&= held.empty?
       @output.line("_call = #{types.bindings("Call")}.new") unless simple
+      held.each { |_, value| @output.line("_call.hold(#{value}.to_unsafe)") }
       values = GuestValues.new(types, @output)
       if abi.spill_params?
         # The object comes first, as in the list of parameters.

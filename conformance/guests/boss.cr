@@ -2,6 +2,8 @@
 require "./generated/boss"
 
 alias Work = Boss::Test::Driver::Work
+alias Late = Boss::Test::Driver::Late
+alias Impatient = Boss::Test::Driver::Impatient
 
 class Checks
   include Boss::Guest
@@ -14,6 +16,8 @@ class Checks
     messages
     synchronous
     memory
+    arguments
+    cancelled
     {@count, @failures}
   end
 
@@ -31,10 +35,10 @@ class Checks
 
   private def at_once : Nil
     start = Time.instant
-    order = together([200_u32, 40_u32, 120_u32].map { |time| -> { Work.sleep(time) } })
-    expect("calls end in the order of their times", order, [40, 120, 200])
-    # One after the other, they take 360 ms.
-    expect("calls wait at the same time", (Time.instant - start).total_milliseconds < 340, true)
+    order = together([1000_u32, 200_u32, 600_u32].map { |time| -> { Work.sleep(time) } })
+    expect("calls end in the order of their times", order, [200, 600, 1000])
+    # One after the other, they take 1800 ms.
+    expect("calls wait at the same time", (Time.instant - start).total_milliseconds < 1700, true)
     expect("many calls", together((0_u32...100_u32).map { |i| -> { Work.sleep(i % 10) } }).sum, 450)
     expect("fibers with calls", Work.sum(200), (0...200).sum { |i| i % 7 + i })
     spinning = [-> { Work.spin }, -> { Work.sleep(20).tap { Work.stop } }]
@@ -69,8 +73,51 @@ class Checks
     sizes = together([-> { Work.churn(30).to_u32 }, -> { Work.sleep(1) }])
     expect("memory is used again", sizes.max < 16 << 20, true)
     expect("resources stay", tokens.map(&.name), Array.new(100) { |i| "token #{i}!" })
+    dangling, finalized = Work.weak(200)
+    expect("weak references in finalizers", dangling, 0)
+    # Some may look as if they were in use.
+    expect("finalizers", finalized > 100, true)
     tokens.each(&.drop)
     expect("resources end", Work.tokens, {0, 100})
+  end
+
+  # What is passed on has to stay until it is read, which may be much later.
+  private def arguments : Nil
+    results = Channel(UInt32).new(40)
+    20.times do |i|
+      spawn { results.send(pass_text(i)) }
+      spawn { results.send(pass_bytes(i)) }
+    end
+    Fiber.yield
+    3.times do
+      GC.collect
+      Array.new(5000) { |i| "something else #{i}".ljust(60) }
+    end
+    Late.open
+    expected = Array.new(40) { |i| text(i // 2).bytes.sum(0_u32) }
+    expect("arguments that are read later", Array.new(40) { results.receive }.sort, expected.sort)
+  end
+
+  # Nothing else refers to the arguments of these calls.
+  @[NoInline]
+  private def pass_text(number : Int32) : UInt32
+    Late.text(text(number))
+  end
+
+  @[NoInline]
+  private def pass_bytes(number : Int32) : UInt32
+    Late.bytes(text(number).to_slice.dup)
+  end
+
+  @[NoInline]
+  private def text(number : Int32) : String
+    "argument #{number}".ljust(60, '.')
+  end
+
+  private def cancelled : Nil
+    # It returns nevertheless.
+    expect("a cancelled call", Impatient.pause(20), 2)
+    expect("calls after a cancelled one", Work.sleep(1), 1)
   end
 end
 

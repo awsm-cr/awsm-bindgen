@@ -36,7 +36,8 @@ module Awsm::Bindgen
       source = @options.sources.first? || raise BuildError.new("no program to compile")
       output = @options.output || File.basename(source, ".cr") + ".wasm"
       directory = File.tempname("awsm-bindgen")
-      Dir.mkdir(directory)
+      # Others must not be able to change what is compiled.
+      Dir.mkdir(directory, 0o700)
       begin
         module_path = link(directory, compile(directory))
         core = interruptible(File.open(module_path, &.getb_to_end))

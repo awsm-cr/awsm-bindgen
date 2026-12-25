@@ -101,6 +101,24 @@ jobs:
       # The packages are different in every run, and the same if it is repeated.
       - run: python3 conformance/fuzz.py ./generate --seed $((GITHUB_RUN_NUMBER * 1000)) --count 60 --jobs 2 ${{ matrix.side == 'guest' && '--guest' || '' }}
 
+  interruption:
+    name: Fuzzing of interruptible programs
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: crystal-lang/install-crystal@v1
+        with:
+          crystal: latest
+      - run: shards install
+      - run: crystal build conformance/interruption.cr -o interruption
+      # The programs are different in every run, and the same if it is repeated.
+      - run: ./interruption --seed $((GITHUB_RUN_NUMBER * 1000)) --count 500
+
   components:
     name: Components in Crystal (${{ matrix.os }})
     runs-on: ${{ matrix.os }}

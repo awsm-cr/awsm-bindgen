@@ -73,31 +73,59 @@ module Awsm::Bindgen
       @module.functions.map_with_index! do |function, i|
         index = imports + i
         calls = program.interruptible_calls(index)
-        function = AST::Function.new(function.type_idx, function.locals, prepare(function, index, program))
-        calls.empty? ? function : Rewriter.new(@module, context, @globals, program, function, program.flow(index), calls).rewrite
+        # Where the function keeps whether garbage could be collected when it was called.
+        quiet = resumes?(function.body) ? (@module.types.func_type(function.type_idx).params.types.size + function.locals.size).to_u32 : nil
+        locals = quiet ? function.locals + [::Awsm::Types::ValueType::I32] : function.locals
+        function = AST::Function.new(function.type_idx, locals, prepare(function, index, program, quiet))
+        function = Rewriter.new(@module, context, @globals, program, function, program.flow(index), calls).rewrite unless calls.empty?
+        quiet ? remember(function, quiet) : function
       end
       @module.exports.reject! { |export| export.name.starts_with?("__awsm") || export.name == STACK_POINTER }
       Opt::DeadCodeEliminationPass.new.run(@module)
     end
 
+    # Whether a function catches exceptions, after which garbage can be collected again.
+    private def resumes?(body : AST::Expression) : Bool
+      body.each_with_index.any? do |instruction, i|
+        case instruction
+        when AST::BlockInstruction, AST::TryTableInstruction then resumes?(instruction.body)
+        else                                                      resumes?(body, i)
+        end
+      end
+    end
+
+    private def resumes?(body : AST::Expression, i : Int32) : Bool
+      zero, set = body[i], body[i + 1]?
+      zero.is_a?(AST::I32ConstInstruction) && zero.value == 0 && set.is_a?(AST::VarInstruction) && set.opcode.global_set? && set.index == @globals.quiet
+    end
+
+    # Callers that must not be interrupted rely on that until the exception that they
+    # are about to raise is caught, not one that is raised and caught meanwhile. So
+    # catching restores what was the case when the function was called. If it is
+    # continued, that is not needed: then it was interrupted, so it may be.
+    private def remember(function : AST::Function, quiet : UInt32) : AST::Function
+      start = [AST::VarInstruction.new(Op::GlobalGet, @globals.quiet), AST::VarInstruction.new(Op::LocalSet, quiet)] of Instruction
+      AST::Function.new(function.type_idx, function.locals, start + function.body)
+    end
+
     # Checks the size of the stack, says where collecting garbage must wait, and
     # removes what is not reached.
-    private def prepare(function : AST::Function, index : UInt32, program : Program) : AST::Expression
+    private def prepare(function : AST::Function, index : UInt32, program : Program, quiet : UInt32?) : AST::Expression
       deferring = Set(UInt64).new
       calls = program.flow(index).calls
       program.deferring_calls(index).each { |call| deferring << calls[call].object_id }
-      body = prepare(function.body, deferring, program)
+      body = prepare(function.body, deferring, program, quiet)
       index == @globals.overflow ? body : check_stack(body)
     end
 
-    private def prepare(body : AST::Expression, deferring : Set(UInt64), program : Program) : AST::Expression
+    private def prepare(body : AST::Expression, deferring : Set(UInt64), program : Program, quiet : UInt32?) : AST::Expression
       output = AST::Expression.new(body.size)
-      body.each do |instruction|
+      body.each_with_index do |instruction, i|
         case instruction
         when AST::BlockInstruction
-          output << AST::BlockInstruction.new(instruction.opcode, instruction.block_type, prepare(instruction.body, deferring, program))
+          output << AST::BlockInstruction.new(instruction.opcode, instruction.block_type, prepare(instruction.body, deferring, program, quiet))
         when AST::TryTableInstruction
-          output << AST::TryTableInstruction.new(instruction.block_type, instruction.catches, prepare(instruction.body, deferring, program))
+          output << AST::TryTableInstruction.new(instruction.block_type, instruction.catches, prepare(instruction.body, deferring, program, quiet))
         when AST::CallInstruction
           next if program.marker?(instruction.func_idx)
           if deferring.includes?(instruction.object_id)
@@ -109,7 +137,7 @@ module Awsm::Bindgen
           defer(output) if deferring.includes?(instruction.object_id)
           output << instruction
         else
-          output << instruction
+          output << (quiet && resumes?(body, i) ? AST::VarInstruction.new(Op::LocalGet, quiet) : instruction)
           break if leaves?(instruction)
         end
       end

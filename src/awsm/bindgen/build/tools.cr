@@ -42,6 +42,9 @@ module Awsm::Bindgen
     # for WebAssembly, so patterns are interpreted.
     private PCRE2_SOURCES = %w(auto_possess chartables chkdint compile compile_cgroup compile_class config context convert dfa_match error extuni find_bracket jit_compile maketables match match_data match_next newline ord2utf pattern_info script_run serialize string_utils study substitute substring tables ucd valid_utf xclass)
 
+    # More than any of these files has.
+    private MAX_SIZE = 1_i64 << 30
+
     # Files that a configuration script would make of others.
     private PCRE2_FILES = {"config.h.generic" => "config.h", "pcre2.h.generic" => "pcre2.h", "pcre2_chartables.c.dist" => "pcre2_chartables.c"}
 
@@ -151,7 +154,7 @@ module Awsm::Bindgen
         sleep attempt.seconds
         File.open(path, "w") { |file| get(release.url, file) }
         break
-      rescue error : IO::Error
+      rescue error : IO::Error | OpenSSL::Error
         raise BuildError.new("cannot download #{release.url}: #{error.message}") if attempt == 2
       end
       digest = Digest::SHA256.new.file(path).hexfinal
@@ -163,7 +166,8 @@ module Awsm::Bindgen
     private def get(url : String, file : File, redirects : Int32 = 5) : Nil
       location = HTTP::Client.get(url) do |response|
         if response.success?
-          IO.copy(response.body_io, file)
+          # Whoever answers must not be able to fill the disk.
+          raise IO::Error.new("it is too large") if IO.copy(response.body_io, file, MAX_SIZE) == MAX_SIZE
           return
         end
         response.headers["Location"]? if response.status.redirection?

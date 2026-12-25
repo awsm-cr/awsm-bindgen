@@ -22,6 +22,11 @@ module Awsm::Bindings
       piece + HEADER
     end
 
+    # Keeps an object that only the host knows during the call.
+    def hold(pointer : Pointer) : Nil
+      allocate(sizeof(Void*)).as(Void**).value = pointer.as(Void*)
+    end
+
     # Takes note of a handle that the component must not keep.
     def borrow(resource : T) : T forall T
       (@borrowed ||= [] of ImportedResource) << resource

@@ -1,0 +1,32 @@
+;; Calls a function of `worker`, and cancels the call at once.
+(component
+  (import "test:driver/work" (instance $work
+    (export "pause" (func async (param "milliseconds" u32) (result u32)))))
+  (core module $memory (memory (export "memory") 1))
+  (core instance $memory (instantiate $memory))
+  (alias export $work "pause" (func $pause))
+  (core func $pause (canon lower (func $pause) async (memory (core memory $memory "memory"))))
+  (core func $cancel (canon subtask.cancel))
+  (core func $drop (canon subtask.drop))
+  (core func $return (canon task.return (result u32)))
+  (core module $code
+    (import "" "pause" (func $pause (param i32 i32) (result i32)))
+    (import "" "cancel" (func $cancel (param i32) (result i32)))
+    (import "" "drop" (func $drop (param i32)))
+    (import "" "return" (func $return (param i32)))
+    (func (export "callback") (param i32 i32 i32) (result i32) (unreachable))
+    (func (export "pause") (param $milliseconds i32) (result i32)
+      (local $task i32)
+      (local.set $task (i32.shr_u (call $pause (local.get $milliseconds) (i32.const 16)) (i32.const 4)))
+      (call $return (call $cancel (local.get $task)))
+      (call $drop (local.get $task))
+      (i32.const 0)))
+  (core instance $code (instantiate $code (with "" (instance
+    (export "pause" (func $pause))
+    (export "cancel" (func $cancel))
+    (export "drop" (func $drop))
+    (export "return" (func $return))))))
+  (func $impatient async (param "milliseconds" u32) (result u32)
+    (canon lift (core func $code "pause") async (callback (core func $code "callback"))))
+  (instance $impatient (export "pause" (func $impatient)))
+  (export "test:driver/impatient" (instance $impatient)))

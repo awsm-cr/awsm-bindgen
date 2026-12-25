@@ -65,6 +65,7 @@ module Awsm::Bindings::Runtime
       follow
       clear_links
       find_garbage
+      forget_links
       Heap.finish_marking
     end
 
@@ -118,17 +119,25 @@ module Awsm::Bindings::Runtime
       end
     end
 
+    # Clears variables whose objects are not in use. That includes variables in objects
+    # that are not in use either, as finalizers may still see them.
     private def self.clear_links : Nil
       @@links.select! do |link|
         address = link ^ MASK
+        # The object with the variable was freed.
+        next false unless Heap.block(address).null? || !Heap.object_block(address).null?
         variable = Pointer(UInt32).new(address.to_u64!)
-        if Heap.block(address).null? || marked?(address)
-          kept = marked?(variable.value)
-          variable.value = 0_u32 unless kept
-          kept
-        else
-          false
-        end
+        kept = marked?(variable.value)
+        variable.value = 0_u32 unless kept
+        kept
+      end
+    end
+
+    # Forgets variables in objects that are about to be freed.
+    private def self.forget_links : Nil
+      @@links.select! do |link|
+        address = link ^ MASK
+        Heap.block(address).null? || marked?(address)
       end
     end
 

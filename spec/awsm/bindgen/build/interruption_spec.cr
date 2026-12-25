@@ -205,6 +205,45 @@ describe Awsm::Bindgen::Interruption do
     interruptions(functions, 0, 1).should eq [0, 0]
   end
 
+  it "keeps putting off collecting garbage when an exception is caught meanwhile" do
+    # `$rescue` does what the code of a landing pad does before it allocates again.
+    functions = <<-WAT
+      (func $rescue (result i32)
+        (block $caught
+          (try_table (catch_all $caught)
+            (throw $e (i32.const 3))))
+        (i32.const 0)
+        (global.set $quiet)
+        (call $log (i32.add (i32.const 100) (global.get $quiet)))
+        ;; This is what allocating does.
+        (block $quiet
+          (br_if $quiet (global.get $quiet))
+          (call $collect))
+        (i32.const 4))
+      (func $raise
+        (throw $e (call $rescue)))
+      (func $test (param $n i32) (result i32)
+        (block $outer (result i32)
+          (try_table (result i32) (catch $e $outer)
+            (block $fine
+              (br_if $fine (i32.eqz (local.get $n)))
+              (call $raise))
+            (call $rescue)))
+        (i32.const 0)
+        (global.set $quiet))
+      WAT
+    mod = program(functions)
+    Awsm::Bindgen::Interruption.apply(mod)
+    deferred = run(mod, 1)
+    deferred.log.should eq [101]
+    deferred.result.should eq 4
+    deferred.interruptions.should eq 0
+    # Whoever catches the exception that this was about lets it be collected again.
+    deferred.quiet.should be_false
+    run(mod, 0).log.should eq [100]
+    run(mod, 0).interruptions.should eq 1
+  end
+
   it "believes functions that say that they allocate only a little" do
     functions = ->(marker : String) { <<-WAT }
       (func $allocate

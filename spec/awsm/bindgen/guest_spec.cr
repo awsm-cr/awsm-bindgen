@@ -102,6 +102,22 @@ describe "Awsm::Bindgen for guests" do
     code.should_not contain %([async-lift]$root#now)
   end
 
+  it "keeps arguments of asynchronous functions, which the other side may read later" do
+    code = generate(<<-WIT)
+      package a:b;
+      world w {
+        type label = string;
+        import first: async func(text: string, bytes: list<u8>);
+        import second: async func(numbers: list<f64>, title: label);
+        // These are in memory of the call, which the collector looks into.
+        import third: async func(a: string, b: string, c: string);
+        // This is over when it returns.
+        import now: func(immediate: string);
+      }
+      WIT
+    code.scan(/_call\.hold\((\w+)\.to_unsafe\)/).map(&.[1]).should eq %w(text bytes numbers title)
+  end
+
   it "contains the type of the world" do
     code = generate("package a:b; world w {}")
     code.should contain ".custom_section.component-type:W"

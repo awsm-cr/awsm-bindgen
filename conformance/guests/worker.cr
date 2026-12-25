@@ -1,4 +1,5 @@
 # Uses what Crystal needs a runtime for: fibers, exceptions, and garbage collection.
+require "weak_ref"
 require "./generated/worker"
 
 alias Pause = Worker::Test::Driver::Pause
@@ -23,6 +24,27 @@ class Token
   end
 end
 
+# Refers to an object without keeping it.
+class Observer
+  # How many were finalized, and how many of them saw something else.
+  class_property count = 0_u32
+  class_property dangling = 0_u32
+
+  @token : WeakRef(Array(String))
+
+  def initialize(name : String)
+    @token = WeakRef.new([name])
+  end
+
+  def finalize
+    # This takes the place of what is gone.
+    others = Array.new(20) { |i| [i] }
+    Observer.count += 1
+    token = @token.value
+    Observer.dangling += 1 if token && others.any? { |other| other.object_id == token.object_id }
+  end
+end
+
 class Crew
   include Work::Guest
 
@@ -31,6 +53,10 @@ class Crew
   def sleep(milliseconds : UInt32) : UInt32
     ::sleep milliseconds.milliseconds
     milliseconds
+  end
+
+  def pause(milliseconds : UInt32) : UInt32
+    Pause.milliseconds(milliseconds)
   end
 
   def send(value : UInt32) : Nil
@@ -137,6 +163,21 @@ class Crew
 
   def new_token(name : String) : Work::Token
     Token.new("#{name}!")
+  end
+
+  def weak(count : UInt32) : {UInt32, UInt32}
+    observe(count)
+    100.times do
+      GC.collect
+      Fiber.yield
+      break if Observer.count >= count
+    end
+    {Observer.dangling, Observer.count}
+  end
+
+  @[NoInline]
+  private def observe(count : UInt32) : Nil
+    count.times { |i| Observer.new("token #{i}") }
   end
 
   def tokens : {UInt32, UInt32}

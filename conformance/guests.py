@@ -7,7 +7,8 @@
   an `implementer`, and compares what comes back. The composed component runs in
   wasmtime, with each combination of guests in Crystal and in Rust, and in awsm.
 - `boss` calls functions of `worker`, several at once, which use fibers, exceptions,
-  and a lot of memory. The composed component runs in both, too.
+  and a lot of memory. `late` and `impatient`, in WAT, read arguments late and cancel
+  calls. The composed component runs in both, too.
 
 Every component has to be valid for `wasm-tools`. This is done with and without
 optimizations. Any failure fails the run. Needs crystal and `wasm-tools` on PATH (or WASM_TOOLS); everything else is fetched.
@@ -34,10 +35,12 @@ WORLDS = {"caller": KINDS, "implementer": KINDS, "driver": os.path.join(HERE, "g
 FEATURES = ["async", "map", "error-context", "fixed-length-lists", "accessors"]
 # What `driver` and `boss` return: the number of their checks and no failures.
 CHECKS = 39
-CREW_CHECKS = 15
+CREW_CHECKS = 20
 # Programs that this needs.
 SOURCES = {"bindgen": "../src/main.cr", "compose": "compose.cr", "guests_spec": "guests_spec.cr"}
 MODES = {"debug": [], "release": ["--release"]}
+# Components for `boss` that do what no Crystal program does.
+WRITTEN = ["late", "impatient"]
 
 
 def run(command, **options):
@@ -90,6 +93,8 @@ def main():
         list(map(generate, WORLDS.items()))
         for world in WORLDS:
             shutil.copy(os.path.join(HERE, "guests", f"{world}.cr"), output)
+        for name in WRITTEN:
+            run([tools, "parse", os.path.join(HERE, "guests", f"{name}.wat"), "-o", os.path.join(output, f"{name}.wasm")])
         for mode in modes:
             os.makedirs(os.path.join(output, mode))
         list(pool.map(build, itertools.product(WORLDS, modes)))
@@ -114,7 +119,8 @@ def main():
             run([compose, composed, *(os.path.join(at, f"{world}.wasm") for at, world in ((directory, "driver"), (caller, "caller"), (implementer, "implementer"), (directory, "environment")))])
             check(label, composed, CHECKS)
         crew = os.path.join(directory, "crew.wasm")
-        run([compose, crew, *(os.path.join(directory, f"{world}.wasm") for world in ("boss", "worker", "environment", "implementer"))])
+        run([compose, crew, os.path.join(directory, "boss.wasm"), *(os.path.join(output, f"{name}.wasm") for name in WRITTEN),
+             *(os.path.join(directory, f"{world}.wasm") for world in ("worker", "environment", "implementer"))])
         check(f"{mode}: fibers", crew, CREW_CHECKS)
         result = subprocess.run([specs], capture_output=True, text=True, timeout=120, env={**os.environ, "AWSM_GUESTS": directory, "CHECKS": str(CHECKS), "CREW_CHECKS": str(CREW_CHECKS)})
         summary = re.search(r"\d+ examples, .*", result.stdout)

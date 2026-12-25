@@ -30,9 +30,10 @@ module Awsm::Bindings
     private YIELD = 1
     private WAIT  = 2
 
-    # A kind of event, and none at all.
-    private SUBTASK = 1
-    private NONE    = 0
+    # Kinds of events, and none at all.
+    private SUBTASK   = 1
+    private CANCELLED = 6
+    private NONE      = 0
 
     # The state of a subtask that is complete. Later ones are for cancelled ones.
     private RETURNED = 2
@@ -228,6 +229,9 @@ module Awsm::Bindings
     end
 
     protected def handle(event : Int32, waitable : Int32, result : Int32) : Nil
+      # The caller does not need the result any more, but waits until the function
+      # returns. This is not about any waitable.
+      return if event == CANCELLED
       case waitable
       when @reader
         Intrinsics.waitable_join(waitable, 0)
