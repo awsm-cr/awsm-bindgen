@@ -1,5 +1,5 @@
-{% unless flag?(:docs) || flag?(:wasm32) && flag?(:without_mt) %}
-  {% raise "guest bindings are for components: compile with --target wasm32-unknown-wasi -Dwithout_mt" %}
+{% unless flag?(:docs) || flag?(:awsm_bindgen) %}
+  {% raise "guest bindings are for components: compile with `awsm-bindgen build`" %}
 {% end %}
 
 # WebAssembly in pure Crystal, made of the shards at https://github.com/awsm-cr.
@@ -12,6 +12,7 @@ module Awsm
   end
 end
 
+require "../runtime"
 require "../awsm/bindings/values"
 require "../awsm/bindings/guest/intrinsics"
 require "../awsm/bindings/guest/memory"

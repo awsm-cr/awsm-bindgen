@@ -32,7 +32,7 @@ FEATURES = ["async", "map", "error-context", "fixed-length-lists", "accessors"]
 # What `driver` returns: the number of its checks and no failures.
 CHECKS = 39
 # Programs that this needs.
-SOURCES = {"bindgen": "../src/cli.cr", "compose": "compose.cr", "guests_spec": "guests_spec.cr"}
+SOURCES = {"bindgen": "../src/main.cr", "compose": "compose.cr", "guests_spec": "guests_spec.cr"}
 MODES = {"debug": [], "release": ["--release"]}
 
 
@@ -46,7 +46,6 @@ def run(command, **options):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("awsm", help="the program of awsm-cli")
     parser.add_argument("--work", default=os.path.join(HERE, ".work"), help="where inputs are kept")
     parser.add_argument("--jobs", type=int, default=min(6, os.cpu_count() or 1), help="compilers to run at once")
     options = parser.parse_args()
@@ -57,7 +56,6 @@ def main():
     os.makedirs(output)
     start = time.time()
     environment = corpus.environment(work)
-    toolchain = Toolchain(work, options.awsm, environment)
 
     def program(name):
         path = os.path.join(output, name)
@@ -81,6 +79,7 @@ def main():
     with futures.ThreadPoolExecutor(options.jobs) as pool:
         programs = {name: pool.submit(program, name) for name in SOURCES}
         bindgen = programs["bindgen"].result()
+        toolchain = Toolchain(work, bindgen, environment)
         os.makedirs(os.path.join(output, "generated"))
         list(map(generate, WORLDS.items()))
         for world in WORLDS:

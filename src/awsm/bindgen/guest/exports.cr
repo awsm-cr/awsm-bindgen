@@ -57,7 +57,7 @@ module Awsm::Bindgen
       end
       outside = Scope.new("")
       type = "#{outside.reference(scope)}::TYPE"
-      @definitions.definition("fun #{@symbols.next} = #{"#{@key}#[dtor]#{resource.name}".inspect}(p0 : Int32)") { @definitions.line("#{type}.destroy(p0)") }
+      write_entry("#{@key}#[dtor]#{resource.name}", CoreTypes::DROP) { @definitions.line("#{type}.destroy(p0)") }
       methods.each { |signature| write_export(signature, outside, nil) }
     end
 
@@ -90,12 +90,25 @@ module Awsm::Bindgen
       path = "#{@key || "$root"}##{function.name}"
       return write_async_export(signature, outside, receiver, path) if function.async?
       abi = @layouts.signature(function, :lift, async: false)
-      @definitions.definition("fun #{@symbols.next} = #{path.inspect}#{Library.signature(abi.core_type)}") do
+      write_entry(path, abi.core_type) do
         @definitions.line("_call = Awsm::Bindings::Call.new")
         write_body(signature, outside, receiver, abi)
       end
       return unless abi.spill_result?
       @definitions.definition("fun #{@symbols.next} = #{"cabi_post_#{path}".inspect}(p0 : Int32)") { @definitions.line("Awsm::Bindings::Call.finish") }
+    end
+
+    # Writes a function that the host calls. What it does is in one of its own, which
+    # the entry calls again after it was interrupted.
+    private def write_entry(path : String, type : ::Awsm::Types::FuncType, & : ->) : Nil
+      name = @symbols.next
+      signature = Library.signature(type)
+      @definitions.line("@[NoInline]")
+      @definitions.definition("def #{name}_body#{signature}#{" : Nil" if type.results.empty?}") { yield }
+      args = "(#{type.params.map_with_index { |_, i| "p#{i}" }.join(", ")})" unless type.params.empty?
+      @definitions.definition("fun #{name} = #{path.inspect}#{signature}") do
+        @definitions.line("Awsm::Bindings::Runtime.enter { #{name}_body#{args} }")
+      end
     end
 
     private def write_async_export(signature : Signature, outside : Scope, receiver : String?, path : String) : Nil

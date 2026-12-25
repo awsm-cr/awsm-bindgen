@@ -6,7 +6,7 @@ The packages are the same as for hosts, see run.py. For each world:
 - awsm-bindgen generates bindings, which `crystal tool format` must agree with.
 - They are compiled to WebAssembly with a program that implements all exports and
   uses everything else. See guest_driver.cr.
-- `awsm component-new` makes a component, which `wasm-tools` has to find valid.
+- `awsm-bindgen build` makes a component, which `wasm-tools` has to find valid.
   Its exports are those of the world, and its imports those of the world and of
   WASI, which the standard library of Crystal uses.
 
@@ -80,7 +80,7 @@ def check(tools, toolchain, output, path, module, cache):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("generate", help="generate.cr, compiled")
-    parser.add_argument("awsm", help="the program of awsm-cli")
+    parser.add_argument("bindgen", help="the program awsm-bindgen")
     parser.add_argument("--work", default=os.path.join(HERE, ".work"), help="where inputs are kept")
     parser.add_argument("--only", default="", help="check only packages whose name contains this")
     parser.add_argument("--part", default="1/1", help="check only a part of the worlds, such as 2/4")
@@ -101,7 +101,7 @@ def main():
     if formatted.returncode != 0:
         failures.append(f"`crystal tool format` changes generated code:\n{formatted.stderr[-2000:]}")
 
-    toolchain = Toolchain(work, options.awsm, corpus.environment(work))
+    toolchain = Toolchain(work, options.bindgen, corpus.environment(work))
     caches = queue.SimpleQueue()
     for index in range(options.jobs):
         caches.put(os.path.join(work, f"cache-guests{part}-{index}"))

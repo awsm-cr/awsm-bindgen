@@ -22,6 +22,6 @@ development_dependencies:
 
 targets:
   awsm-bindgen:
-    main: src/cli.cr
+    main: src/main.cr
 
 license: MIT

@@ -3,8 +3,7 @@
 commands there, and runs them.
 
 A block of code after a line that ends with the name of a file and a colon goes
-into that file. What the README downloads is checked against toolchain.py. Needs
-crystal; everything else is fetched.
+into that file. Needs crystal; everything else is fetched.
 """
 import argparse
 import os
@@ -14,14 +13,12 @@ import subprocess
 import sys
 
 import corpus
-import toolchain
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("awsm", help="the program of awsm-cli")
     parser.add_argument("--work", default=os.path.join(HERE, ".work"), help="where inputs are kept")
     options = parser.parse_args()
     work = os.path.abspath(options.work)
@@ -41,23 +38,17 @@ def main():
     shutil.copy(os.path.join(corpus.SHARD, "README.md"), project)
 
     section = text[text.index("## Components in Crystal"):text.index("### What is generated for components")]
-    downloads, build = re.findall(r"```bash\n(.*?)```", section, re.S)
-    urls = re.findall(r"https://\S+", downloads)
-    if urls != [toolchain.SDK + "$sdk.tar.gz", toolchain.ADAPTER[0]]:
-        sys.exit(f"the README downloads {urls}")
-    for path in (toolchain.sdk(work), toolchain.adapter(work)):
-        os.symlink(path, os.path.join(project, os.path.basename(path)))
+    build, = re.findall(r"```bash\n(.*?)```", section, re.S)
 
     environment = corpus.environment(work)
     environment["PATH"] = os.path.join(project, "bin") + os.pathsep + environment["PATH"]
-    environment["sdk"] = toolchain.system()[0][0]
+    environment["AWSM_BINDGEN_TOOLS"] = os.path.join(work, "tools")
     environment["CRYSTAL_CACHE_DIR"] = os.path.join(work, "cache-readme")
-    os.symlink(os.path.abspath(options.awsm), os.path.join(project, "bin", "awsm"))
 
     def run(command, **more):
         return subprocess.run(command, cwd=project, env=environment, check=True, timeout=600, **more)
 
-    run(["crystal", "build", os.path.join(corpus.SHARD, "src", "cli.cr"), "-o", "bin/awsm-bindgen"])
+    run(["crystal", "build", os.path.join(corpus.SHARD, "src", "main.cr"), "-o", "bin/awsm-bindgen"])
     run(["sh", "-ex"], input=build, text=True)
     run(["awsm-bindgen", "wit", "-o", "src/app.cr"])
     run(["crystal", "build", "src/host.cr", "-o", "bin/host"])

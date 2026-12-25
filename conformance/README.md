@@ -19,13 +19,13 @@ What happens in calls to hosts is covered by the specs. They pass every kind of 
 
 ## Components in Crystal
 
-These need `wasm-tools` and the `awsm` command. The rest of the toolchain is fetched by `toolchain.py`, which checks hashes.
+These need `wasm-tools`. `awsm-bindgen build` fetches what it needs to compile, and `toolchain.py` wasmtime. Both check hashes.
 
 ```bash
-crystal build lib/awsm-cli/src/cli_main.cr -o awsm
-python3 conformance/guest_worlds.py ./generate ./awsm
-python3 conformance/guests.py ./awsm
-python3 conformance/readme.py ./awsm
+crystal build src/main.cr -o awsm-bindgen
+python3 conformance/guest_worlds.py ./generate ./awsm-bindgen
+python3 conformance/guests.py
+python3 conformance/readme.py
 ```
 
 - `guest_worlds.py` generates bindings for guests from the same 232 packages with 368 worlds. Each world becomes a program that implements all exports and uses everything else, and is built into a component. `wasm-tools` has to find that valid, and its imports and exports have to be those of the world. `--part 1/4` does a quarter of the worlds.

@@ -152,22 +152,16 @@ end
 App.implement(Lines.new)
 ```
 
-To compile it, Crystal needs a linker, a C library and compiler builtins for WebAssembly, which are in the [WASI SDK](https://github.com/WebAssembly/wasi-sdk/releases), and an adapter for the version of WASI that Crystal uses:
-
-```bash
-sdk=wasi-sdk-35.0-x86_64-linux # or arm64-linux, arm64-macos, x86_64-macos
-curl -L https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-35/$sdk.tar.gz | tar xz
-curl -LO https://github.com/bytecodealliance/wasmtime/releases/download/v52.0.1/wasi_snapshot_preview1.reactor.wasm
-```
-
-[`awsm`](https://github.com/awsm-cr/awsm-cli) then makes a component of the module. `wasm-tools component new` cannot do that, since the names of functions in the module differ from what it expects.
+`awsm-bindgen build` compiles it to a component:
 
 ```bash
 awsm-bindgen --guest wit -o src/bindings.cr
-PATH="$PWD/$sdk/bin:$PATH" crystal build src/lines.cr -o app.core.wasm --release --target wasm32-unknown-wasi -Dwithout_mt \
-  --link-flags "-L$PWD/$sdk/share/wasi-sysroot/lib/wasm32-wasip1 $PWD/$sdk/lib/clang/23/lib/wasm32-unknown-wasip1/libclang_rt.builtins.a -z stack-size=1048576 --stack-first"
-awsm component-new app.core.wasm --adapt=wasi_snapshot_preview1.reactor.wasm -o app.wasm
+awsm-bindgen build src/lines.cr -o app.wasm --release
 ```
+
+This needs Crystal, and what Crystal lacks for WebAssembly, which is downloaded once: the compiler, linker and C library of the [WASI SDK](https://github.com/WebAssembly/wasi-sdk), and an adapter for the version of WASI that Crystal uses, from [wasmtime](https://github.com/bytecodealliance/wasmtime). These are pinned releases whose hashes are checked. They are kept in `~/.cache/awsm-bindgen`, or in `AWSM_BINDGEN_TOOLS`.
+
+Programs without a world can be built, too. With `require "awsm-bindgen/runtime"`, the component runs like any other program, as in `awsm run app.wasm`.
 
 ### What is generated for components
 
@@ -184,13 +178,13 @@ Types and names are the same as for hosts, except:
 - A resource that is exported is a module to include in a class. Its `drop` is called when the last handle is dropped.
 - Always read a `Stream` or `Future` to its end, `close` it, or pass it on. To make one, give a block that returns the next elements each time it is called. `Awsm::Bindings::ErrorContext` has to be dropped, too.
 - `async` functions are called like others, and return when the result is there.
+- An exception that a function does not rescue is printed and ends the instance, as the host cannot rescue it. Return an `Err` instead.
 
 ### Limits
 
 Crystal's support for WebAssembly is incomplete, so for now:
 
 - **Memory is never freed**, apart from that for passing values, as there is no garbage collector. Use an instance for a limited number of calls.
-- **Exceptions end the instance.** `raise` prints the message and traps, and `rescue` and `ensure` do nothing. Return an `Err` instead.
 - There are no fibers. Blocks given to `spawn` never run, and `sleep` traps. While a function waits, other calls of the component wait as well. Streams and futures that a component provides continue whenever it waits for something, and after `async` functions have returned.
 - Functions that are not `async` in WIT cannot wait. If one calls an `async` import that does not return at once, the instance traps. Streams and futures that it returns only continue during the next call of an `async` function.
 - A component cannot lend out its own resources, which would need a `borrow` in what it returns or passes to an import. This raises.
@@ -209,9 +203,18 @@ awsm-bindgen [options] PATH
     --external=NAMES   What something else provides to the linker of the host:
                        interfaces, packages or namespaces, such as wasi
     --features=NAMES   Include definitions that are @unstable
+
+awsm-bindgen build [options] SOURCE...
+
+-o, --output=FILE      Where to write the component
+-r, --release          Optimize
+-D, --define=FLAG      Define a compile-time flag
+    --error-trace      Show the full trace of compile-time errors
+    --link-flags=FLAGS More arguments for the linker, such as for libraries
+    --core             Write the core module instead of a component
 ```
 
-`PATH` is a WIT file, a directory with WIT files and dependencies in `deps`, or a component. In a program, `Awsm::Bindgen.generate` does the same.
+`PATH` is a WIT file, a directory with WIT files and dependencies in `deps`, or a component. In a program, `Awsm::Bindgen.generate` does the same as the first command.
 
 ## Conformance
 
