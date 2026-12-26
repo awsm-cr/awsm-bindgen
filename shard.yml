@@ -4,25 +4,32 @@ version: 0.1.0
 authors:
   - Stephen Belanger <admin@stephenbelanger.com>
 
-crystal: '>= 1.18.2'
+crystal: '>= 1.22.0'
 
 dependencies:
   awsm-component-runtime:
     github: awsm-cr/awsm-component-runtime
+    version: ~> 0.1.0
   awsm-opt:
     github: awsm-cr/awsm-opt
+    version: ~> 0.1.0
   awsm-validator:
     github: awsm-cr/awsm-validator
+    version: ~> 0.1.0
   awsm-wit:
     github: awsm-cr/awsm-wit
+    version: ~> 0.1.0
 
 development_dependencies:
   awsm-cli:
     github: awsm-cr/awsm-cli
+    version: ~> 0.1.0
   awsm-compose:
     github: awsm-cr/awsm-compose
+    version: ~> 0.1.0
   awsm-wasi:
     github: awsm-cr/awsm-wasi
+    version: ~> 0.1.0
 
 targets:
   awsm-bindgen:

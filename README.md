@@ -11,6 +11,7 @@ Generates typed Crystal code from a [WIT](https://github.com/awsm-cr/awsm-wit) w
 dependencies:
   awsm-bindgen:
     github: awsm-cr/awsm-bindgen
+    version: ~> 0.1.0
 ```
 
 ## Example
