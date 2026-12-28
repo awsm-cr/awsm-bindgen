@@ -44,6 +44,15 @@ module Awsm::Bindings
       linker.instantiate(store, component)
     end
 
+    # Whether a component exports the interface. Raises `Awsm::Component::LinkError`
+    # if it does, but not as the world says.
+    def exported?(component : Component::CompiledComponent, name : String) : Bool
+      actual = component.type
+      export = find(actual.exports, name) || return false
+      check(import_subtyping(actual), "export `#{name}`", export, essential(@type.exports[name]))
+      true
+    end
+
     private def find(interface : String?, name : String) : Types::Entity
       return @type.imports[name] unless interface
       @type.imports[interface].as(Types::InstanceType).exports[name]
@@ -55,15 +64,20 @@ module Awsm::Bindings
 
     # Exports may refer to imported resources, so these come first.
     private def check_exports(actual : Types::ComponentType) : Nil
+      subtyping = import_subtyping(actual)
+      @type.exports.each do |name, expected|
+        export = find(actual.exports, name) || raise Component::LinkError.new("the component does not export `#{name}`")
+        check(subtyping, "export `#{name}`", export, essential(expected))
+      end
+    end
+
+    private def import_subtyping(actual : Types::ComponentType) : Component::Subtyping
       subtyping = Component::Subtyping.new(@type.imported_resources + @type.defined_resources)
       @type.imports.each do |name, expected|
         import = find(actual.imports, name)
         check(subtyping, "import `#{name}`", import, resources(expected, import)) if import
       end
-      @type.exports.each do |name, expected|
-        export = find(actual.exports, name) || raise Component::LinkError.new("the component does not export `#{name}`")
-        check(subtyping, "export `#{name}`", export, essential(expected))
-      end
+      subtyping
     end
 
     private def check(subtyping : Component::Subtyping, what : String, actual : Types::Entity, expected : Types::Entity) : Nil

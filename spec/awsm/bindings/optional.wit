@@ -1,0 +1,14 @@
+package test:optional;
+
+interface first {
+  value: func() -> u32;
+}
+
+interface second {
+  value: func() -> string;
+}
+
+world optional {
+  export first;
+  export second;
+}

@@ -14,9 +14,21 @@ module Awsm::Bindgen
         HostDefinitions.new(@plan, unit, @output).write
         unit.resources.each { |resource| write_resource(unit, resource) }
         types = HostTypes.new(@plan, unit, unit.scope, "@context")
+        write_lookup(unit, types)
         @output.line("# :nodoc:")
         @output.definition("def initialize(@context : #{types.bindings("Context")})") { }
         write_functions(unit.free_functions, types, "#{unit.key}#")
+      end
+    end
+
+    # For hosts that take components which only export some of the interfaces.
+    private def write_lookup(unit : Unit, types : HostTypes) : Nil
+      @output.comment("The interface of an instance of `component`, or nil if that does not export it. Other than `instantiate`,")
+      @output.comment("this does not need the component to export everything that the world does.")
+      @output.line("#")
+      @output.comment("Raises `Awsm::Component::LinkError` if the component exports something else by that name.")
+      @output.definition("def self.from?(instance : #{types.runtime("Instance")}, component : #{types.runtime("CompiledComponent")}) : self?") do
+        @output.line("new(#{types.bindings("Context")}.new(instance.store, instance)) if WORLD.exported?(component, #{unit.key.inspect})")
       end
     end
 
