@@ -1,5 +1,5 @@
 name: awsm-bindgen
-version: 0.1.0
+version: 0.1.1
 
 authors:
   - Stephen Belanger <admin@stephenbelanger.com>
@@ -9,7 +9,7 @@ crystal: '>= 1.22.0'
 dependencies:
   awsm-component-runtime:
     github: awsm-cr/awsm-component-runtime
-    version: ~> 0.1.0
+    version: ~> 0.1.1
   awsm-opt:
     github: awsm-cr/awsm-opt
     version: ~> 0.1.0
