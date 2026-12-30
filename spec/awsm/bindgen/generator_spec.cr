@@ -126,6 +126,29 @@ describe Awsm::Bindgen do
     expect_raises(ArgumentError, "only bindings for hosts") { Awsm::Bindgen.generate(world, guest: true, external: ["x"]) }
   end
 
+  it "avoids values of the runtime unless handles are passed or the host may wait" do
+    code = generate(<<-WIT)
+      package a:b;
+      interface i {
+        resource file;
+        type files = list<borrow<file>>;
+        variant tree { leaf, files(files) }
+        record plain { name: string, sizes: list<option<u32>> }
+        direct: func(value: plain) -> result<plain>;
+        handles: func(value: tree) -> u32;
+        returned: func() -> option<file>;
+        failing: func() -> tuple<error-context>;
+        slow: async func(value: plain);
+      }
+      world w { import i; }
+      WIT
+    code.scan(/\.(direct_func|func|concurrent_func)\("([\w-]+)"/).to_h { |match| {match[2], match[1]} }.should eq({
+      "direct" => "direct_func", "handles" => "func", "returned" => "func", "failing" => "func", "slow" => "concurrent_func",
+    })
+    code.should contain "def self.lift(value : Awsm::Component::DirectValue) : self"
+    code[/struct Tree.*?struct Plain/m].should_not contain "DirectValue"
+  end
+
   it "passes documentation on" do
     code = generate(<<-WIT)
       package a:b@1.1.0;

@@ -102,6 +102,73 @@ module Awsm::Bindgen
       end
     end
 
+    # Reads the Crystal type from a `DirectValue`.
+    def read(type : WIT::Type, value : String, depth : Int32 = 1) : String
+      @plan.count_type
+      item = "_v#{depth}"
+      case type
+      in Primitive then "#{value}.read(#{primitive(type)})"
+      in WIT::TypeDef
+        definition, unit = direct_definition(type)
+        definition.is_a?(WIT::Type) ? within(unit).read(definition, value, depth) : "#{name(type)}.lift(#{value})"
+      in WIT::ListType
+        return "#{value}.read(#{external("Bytes")})" if bytes?(type)
+        "#{codec("read_list")}(#{value}, #{crystal(type)}) { |#{item}| #{read(type.element, item, depth + 1)} }"
+      in WIT::MapType
+        "#{codec("read_map")}(#{value}, #{crystal(type)}) { |#{item}| {#{read(type.key, "#{item}[0]", depth + 1)}, #{read(type.value, "#{item}[1]", depth + 1)}} }"
+      in WIT::OptionType
+        payload = read(type.payload, item, depth + 1)
+        payload = "#{bindings("Some")}(#{crystal(type.payload)}).new(#{payload})" if nilable?(type.payload)
+        "#{value}.payload?.try { |#{item}| #{payload} }"
+      in WIT::ResultType
+        "#{value}.try { |#{item}| #{item}.case_index == 0 ? #{read_case("Ok", type.ok, item, depth)} : #{read_case("Err", type.error, item, depth)} }"
+      in WIT::TupleType
+        items = type.types.map_with_index { |part, i| read(part, "#{item}[#{i}]", depth + 1) }
+        "#{value}.try { |#{items.empty? ? "_" : item}| #{crystal(type)}.new(#{items.join(", ")}) }"
+      in WIT::StreamType, WIT::FutureType, WIT::OwnType, WIT::BorrowType then raise "BUG: handles cannot be read directly"
+      end
+    end
+
+    private def read_case(name : String, type : WIT::Type?, value : String, depth : Int32) : String
+      "#{bindings(name)}(#{crystal(type)}).new(#{type ? read(type, "#{value}.payload", depth + 1) : "nil"})"
+    end
+
+    # Writes an expression of the Crystal type to a `DirectValue`.
+    def write(type : WIT::Type, value : String, target : String, depth : Int32 = 1) : String
+      @plan.count_type
+      item, place = "_v#{depth}", "_t#{depth}"
+      case type
+      in Primitive then "#{target}.write(#{value})"
+      in WIT::TypeDef
+        definition, unit = direct_definition(type)
+        definition.is_a?(WIT::Type) ? within(unit).write(definition, value, target, depth) : "#{name(type)}.lower(#{value}, #{target})"
+      in WIT::ListType
+        return "#{target}.write(#{value})" if bytes?(type)
+        size = ", #{type.length}" if type.length
+        "#{codec("write_list")}(#{value}, #{target}#{size}) { |#{item}, #{place}| #{write(type.element, item, place, depth + 1)} }"
+      in WIT::MapType
+        key = write(type.key, "_k#{depth}", "#{place}[0]", depth + 1)
+        "#{codec("write_map")}(#{value}, #{target}) { |_k#{depth}, #{item}, #{place}| #{key}; #{write(type.value, item, "#{place}[1]", depth + 1)} }"
+      in WIT::OptionType
+        payload = nilable?(type.payload) ? "#{item}.value" : item
+        "#{codec("write_option")}(#{value}, #{target}) { |#{item}, #{place}| #{write(type.payload, payload, place, depth + 1)} }"
+      in WIT::ResultType
+        ok = type.ok.try { |part| write(part, "#{item}.value", "#{place}.payload", depth + 1) } || "nil"
+        error = type.error.try { |part| write(part, "#{item}.error", "#{place}.payload", depth + 1) } || "nil"
+        place = "_" unless type.ok || type.error
+        "#{codec("write_result")}(#{value}, #{target}) { |#{item}, #{place}| #{item}.is_a?(#{bindings("Ok")}) ? #{ok} : #{error} }"
+      in WIT::TupleType
+        items = type.types.map_with_index { |part, i| write(part, "#{item}[#{i}]", "#{place}[#{i}]", depth + 1) }
+        "#{codec("write_tuple")}(#{value}, #{target}) { |#{item}, #{place}| #{items.join("; ")} }"
+      in WIT::StreamType, WIT::FutureType, WIT::OwnType, WIT::BorrowType then raise "BUG: handles cannot be written directly"
+      end
+    end
+
+    private def direct_definition(type : WIT::TypeDef) : {WIT::Definition, Unit}
+      original, unit = @plan.original(type, @unit)
+      {original.definition, unit}
+    end
+
     # An array of values of the runtime.
     def values(items : Array(String)) : String
       "[#{items.join(", ")}] of #{runtime("Value")}"

@@ -129,6 +129,7 @@ module Awsm::Bindgen
 
     private def write_function(target : String, signature : Signature, receiver : String, offset : Int32) : Nil
       function = signature.function
+      return write_direct(target, signature, receiver) if direct?(function)
       define = function.async? ? "concurrent_func" : "func"
       name = function.name.inspect
       @output.block("#{target}.#{define}(#{name}, #{world}.import(#{@unit.key.inspect}, #{name}#{", linker" if @plan.imports.any?(&.external?)})) do |caller, args|") do
@@ -141,6 +142,28 @@ module Awsm::Bindgen
         else
           @output.line(call)
           @output.line("nil")
+        end
+      end
+    end
+
+    # Whether the function can work on the memory of the component. Others may have to
+    # wait on a fiber of their own, or pass handles.
+    private def direct?(function : WIT::Function) : Bool
+      !function.async? && @plan.direct?(function.result) && function.params.all? { |param| @plan.direct?(param.type) }
+    end
+
+    private def write_direct(target : String, signature : Signature, receiver : String) : Nil
+      function = signature.function
+      name = function.name.inspect
+      @output.block("#{target}.direct_func(#{name}, #{world}.import(#{@unit.key.inspect}, #{name}#{", linker" if @plan.imports.any?(&.external?)})) do |direct|") do
+        @output.line("caller = direct.caller")
+        args = signature.params.map_with_index { |(_, type), i| @types.read(type, "direct[#{i}]") }
+        call = "#{receiver}.#{signature.name}(#{args.unshift("caller").join(", ")})"
+        if result = function.result
+          @output.line("_result = #{call}")
+          @output.line(@types.write(result, "_result", "direct.result"))
+        else
+          @output.line(call)
         end
       end
     end

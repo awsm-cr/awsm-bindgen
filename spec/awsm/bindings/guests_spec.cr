@@ -125,6 +125,23 @@ describe "imports" do
     instance.clock.now.should eq 42
   end
 
+  it "check what the host returns" do
+    host = Guests::ForgingHost.new
+    host.shape = Guests::Host::Shape.tagged({Guests::Host::Values::Color.new(3), Guests::Host::Values::Access::Read})
+    expect_raises(Awsm::Component::ValueError, "3 is not a case of") { Guests.caller(host).passed_on.check(Ok.new(1_u32)) }
+
+    host = Guests::ForgingHost.new
+    host.shape = Guests::Host::Shape.tagged({Guests::Host::Values::Color::Red, Guests::Host::Values::Access.new(0xF1_u32)})
+    result = Guests.caller(host).passed_on.check(Ok.new(1_u32)).as(Err)
+    result.error.kind.as(Guests::Host::Shape::Tagged).value[1].value.should eq 1
+
+    host = Guests::ForgingHost.new
+    host.corners = [1_i16]
+    value = Guests::Host::Values::Nested.new([] of Guests::Host::Shape, nil, nil, [] of Ok(String) | Err(Guests::Host::Shape), [] of Array(UInt16), Bytes.empty,
+      {} of String => Array(Guests::Host::Values::Color), Array.new(4, 0_i16), Bytes.new(4), 0_u32, "")
+    expect_raises(Awsm::Component::ValueError, "expected 4 elements, got 1") { Guests.caller(host).passed_on.echo_nested(value) }
+  end
+
   it "can be implemented by a host of each call" do
     host = Guests::Host.new
     linker = Awsm::Component::Linker.new

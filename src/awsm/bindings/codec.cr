@@ -88,6 +88,67 @@ module Awsm::Bindings
       Values::Flags.from_bits(labels, value.value)
     end
 
+    # --- The same for values in the memory of a component ---
+
+    private alias DirectValue = Component::DirectValue
+
+    def self.read_list(value : DirectValue, type : Array(T).class, & : DirectValue -> T) : Array(T) forall T
+      Array(T).new(value.size) { |i| yield value[i] }
+    end
+
+    def self.read_map(value : DirectValue, type : Hash(K, V).class, & : DirectValue -> {K, V}) : Hash(K, V) forall K, V
+      hash = Hash(K, V).new(initial_capacity: value.size)
+      value.each do |entry|
+        key, item = yield entry
+        hash[key] = item
+      end
+      hash
+    end
+
+    def self.read_enum(value : DirectValue, type : E.class) : E forall E
+      E.from_value(value.case_index)
+    end
+
+    def self.read_flags(value : DirectValue, type : E.class) : E forall E
+      E.from_value(value.read(UInt32))
+    end
+
+    # Only a list with a fixed *size* has its place already.
+    def self.write_list(items : Array(T), target : DirectValue, size : Int32? = nil, & : T, DirectValue ->) : Nil forall T
+      size ? fixed(items, size) : target.allocate(items.size)
+      items.each_with_index { |item, i| yield item, target[i] }
+    end
+
+    def self.write_map(items : Hash(K, V), target : DirectValue, & : K, V, DirectValue ->) : Nil forall K, V
+      target.allocate(items.size)
+      items.each_with_index { |(key, item), i| yield key, item, target[i] }
+    end
+
+    def self.write_option(value, target : DirectValue, &) : Nil
+      return target.write_case(0) if value.nil?
+      target.write_case(1)
+      yield value, target.payload
+    end
+
+    def self.write_result(value, target : DirectValue, &) : Nil
+      target.write_case(value.is_a?(Ok) ? 0 : 1)
+      yield value, target
+    end
+
+    def self.write_tuple(value, target : DirectValue, &) : Nil
+      yield value, target
+    end
+
+    def self.write_enum(value : ::Enum, target : DirectValue, count : Int32) : Nil
+      raise Component::ValueError.new("#{value} is not a case of #{value.class}") unless 0 <= value.value < count
+      target.write_case(value.value)
+    end
+
+    # Bits that are no flag are left out.
+    def self.write_flags(value : ::Enum, target : DirectValue, count : Int32) : Nil
+      target.write(value.value & (UInt32::MAX >> (32 - count)))
+    end
+
     # The element type of streams and futures that the host creates. Values other
     # than integers pass through them as they are, whatever the type; reading ends
     # take on the type that the component declares.

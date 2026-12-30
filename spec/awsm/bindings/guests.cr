@@ -189,4 +189,18 @@ module Guests
       Future(Nil).new { before.read }
     end
   end
+
+  # Returns something else than it gets.
+  class ForgingHost < Host
+    property shape = Shape.none
+    property corners = [] of Int16
+
+    def check(caller : Context, value : Ok(UInt32) | Err(Shape)) : Ok(Nil) | Err(Shape)
+      Err.new(@shape)
+    end
+
+    def echo_nested(caller : Context, value : Values::Nested) : Values::Nested
+      Values::Nested.new(value.shapes, value.maybe, value.missing, value.outcomes, value.grid, value.bytes, value.index, @corners, value.digest, value.hash_, value.class_)
+    end
+  end
 end

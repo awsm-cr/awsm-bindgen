@@ -65,6 +65,28 @@ module Awsm::Bindgen
       raise WIT::ResolutionError.new("the types of world `#{@world.name}` are too large when written out") if @types > MAX_TYPES
     end
 
+    @direct = {} of WIT::TypeDef => Bool
+
+    # Whether hosts can take values of the type from the memory of a component, and put
+    # them there: whether it has no resources, streams, futures or `error-context`s.
+    def direct?(type : WIT::Definition?) : Bool
+      case type
+      in Nil, WIT::EnumType, WIT::FlagsType then true
+      in Component::AST::Primitive          then !type.error_context?
+      in WIT::TypeDef                       then @direct.fetch(type) { @direct[type] = direct?(type.definition) }
+      in WIT::ListType                      then direct?(type.element)
+      in WIT::MapType                       then direct?(type.key) && direct?(type.value)
+      in WIT::OptionType                    then direct?(type.payload)
+      in WIT::ResultType                    then direct?(type.ok) && direct?(type.error)
+      in WIT::TupleType                     then type.types.all? { |item| direct?(item) }
+      in WIT::RecordType                    then type.fields.all? { |field| direct?(field.type) }
+      in WIT::VariantType, WIT::UnionType   then type.cases.all? { |item| direct?(item.type) }
+      in WIT::OwnType, WIT::BorrowType      then false
+      in WIT::StreamType, WIT::FutureType   then false
+      in WIT::ResourceType                  then false
+      end
+    end
+
     # The unit that a type belongs to when it is used in the given one.
     def owner(type : WIT::TypeDef, unit : Unit) : Unit
       owner = type.owner

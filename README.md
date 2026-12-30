@@ -124,6 +124,8 @@ app.write_report(Awsm::WASI::Preview2.output_stream(host, STDOUT)) # export writ
 
 Functions to implement need the same parameter and return types as in the generated module. Constructors are named `new_file`, static functions `file_open`, and functions that set a property `set_size`. The host's `async` functions run on fibers of their own, so other calls proceed while they wait. Calls of a component's functions block the calling fiber only.
 
+Functions to implement that are not `async` and pass no resources, streams, futures or `error-context`s are fast enough to be called very often: their arguments and results are only copied between Crystal's types and the component's memory.
+
 ### Components that export only some interfaces
 
 `App.instantiate` requires all that the world exports. A host with optional interfaces, such as one for plugins, instantiates with the linker and asks for each:
