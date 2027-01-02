@@ -2,30 +2,35 @@
 # changes all functions that may be interrupted. See `Awsm::Bindgen::Interruption`.
 
 # :nodoc:
+# Placeholder intrinsic rewritten by `awsm-bindgen build` to trigger a fiber switch.
 @[NoInline]
 fun __awsm_switch : Nil
   asm("" ::: "memory" : "volatile")
 end
 
 # :nodoc:
+# Placeholder intrinsic rewritten by `awsm-bindgen build` to trigger a garbage collection.
 @[NoInline]
 fun __awsm_collect : Nil
   asm("nop" ::: "memory" : "volatile")
 end
 
 # :nodoc:
+# Placeholder intrinsic marking an interruption boundary for `awsm-bindgen build`.
 @[NoInline]
 fun __awsm_boundary : Nil
   asm("nop\nnop" ::: "memory" : "volatile")
 end
 
 # :nodoc:
+# Placeholder intrinsic indicating the enclosing function does not allocate for interruption analysis.
 @[NoInline]
 fun __awsm_quiet : Nil
   asm("nop\nnop\nnop" ::: "memory" : "volatile")
 end
 
 # :nodoc:
+# Placeholder intrinsic indicating the enclosing function allocates for interruption analysis.
 @[NoInline]
 fun __awsm_allocates : Nil
   asm("nop\nnop\nnop\nnop" ::: "memory" : "volatile")
@@ -60,6 +65,7 @@ module Awsm::Bindings::Runtime
     LEAVING = -1
 
     {% for name, type in {state: Int32, frames: UInt32, limit: UInt32, due: Int32, constants: UInt32, held: Int32} %}
+      # Reads the `__awsm_{{name}}` WebAssembly global.
       @[AlwaysInline]
       def self.{{name}} : {{type}}
         value = uninitialized {{type}}
@@ -67,6 +73,7 @@ module Awsm::Bindings::Runtime
         value
       end
 
+      # Writes *value* to the `__awsm_{{name}}` WebAssembly global.
       @[AlwaysInline]
       def self.{{name}}=(value : {{type}}) : Nil
         asm({{"local.get $0\nglobal.set __awsm_#{name}"}} :: "r"(value) : "memory" : "volatile")
@@ -81,6 +88,7 @@ module Awsm::Bindings::Runtime
       value
     end
 
+    # Sets the WebAssembly `__stack_pointer` global to *value*.
     @[AlwaysInline]
     def self.stack_pointer=(value : UInt32) : Nil
       asm("local.get $0\nglobal.set __stack_pointer" :: "r"(value) : "memory" : "volatile")

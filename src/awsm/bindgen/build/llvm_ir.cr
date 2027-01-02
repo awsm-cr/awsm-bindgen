@@ -47,6 +47,8 @@ module Awsm::Bindgen
         IR
     }
 
+    # LLVM IR declarations for WebAssembly exception handling and inline assembly
+    # defining the exception tag and runtime globals.
     private DECLARATIONS = <<-IR
       declare i32 @__gxx_wasm_personality_v0(...)
       declare void @llvm.wasm.throw(i32 immarg, ptr)
@@ -60,10 +62,17 @@ module Awsm::Bindgen
     # Functions that Crystal exports although only the program itself calls them.
     private INTERNAL = /\A(?:__.*|_fiber_.*|main)\z/
 
+    # Matches a `wasm-export-name` function attribute.
     private EXPORT = /"wasm-export-name"="([^"]*)"/
-    private NAME   = /(?:"[^"]*"|[\w.$-]+)/
-    private LABEL  = /\A(#{NAME}):/
-    private PAD    = /\A\s+(%#{NAME}) = landingpad (.+?)(?:, !dbg .*)?\z/
+
+    # Matches an LLVM IR identifier (quoted or bare).
+    private NAME = /(?:"[^"]*"|[\w.$-]+)/
+
+    # Matches a basic-block label definition at the start of a line.
+    private LABEL = /\A(#{NAME}):/
+
+    # Matches a `landingpad` instruction and captures its result name and type.
+    private PAD = /\A\s+(%#{NAME}) = landingpad (.+?)(?:, !dbg .*)?\z/
 
     # Variables of the garbage collector. What is in them may look like addresses of
     # objects. It does not have to look there, so they are put between two others.
@@ -95,6 +104,8 @@ module Awsm::Bindgen
     private def initialize(@output : IO, @component : Bool)
     end
 
+    # Rewrites the LLVM IR stream *input* into the configured output IO, returning
+    # the symbol names that `wasm-ld` must export for `Procs`.
     protected def rewrite(input : IO) : Array(String)
       @procs.add_functions(input)
       input.rewind
@@ -133,6 +144,7 @@ module Awsm::Bindgen
       @output.puts "@__awsm_own_end = global i32 0"
     end
 
+    # Returns `true` if the WebAssembly export *name* should be kept in the module.
     private def exported?(name : String) : Bool
       return !@component if name == "_start"
       return @component || @sockets if name.in?(ALLOCATION)
@@ -174,6 +186,8 @@ module Awsm::Bindgen
         IR
     end
 
+    # Emits the buffered function (or its `REPLACED` stub), updating its
+    # personality function and any `phi` labels renamed by landing-pad lowering.
     private def write_function : Nil
       header = @function[0]
       if replacement = REPLACED.find { |name, _| header.includes?("@#{name}(") }

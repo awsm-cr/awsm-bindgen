@@ -2,17 +2,19 @@ module Awsm::Bindgen
   # :nodoc:
   # Writes what a component implements: the exports of a world.
   class GuestExports
-    # The `lib` with builtins for exported functions, and the module for the
-    # functions themselves.
+    # Name of the `lib` declaring canonical builtins for exported functions.
     BUILTINS = "Builtins"
-    GUEST    = "Guest"
+    # Name of the module declaring abstract methods the component implements.
+    GUEST = "Guest"
 
     @functions : Array(Signature)
     @methods : Hash(WIT::TypeDef, Array(Signature))
 
-    # `unit` gives types a meaning, and `key` is the exported interface, or nil for
-    # functions of the world. Core functions cannot be defined within a module, so
-    # they are written to `definitions`.
+    # Creates an export writer for *functions* in *unit* within *plan*.
+    # *unit* gives types a meaning, and *key* is the exported interface name or
+    # `nil` for world-level functions. Module declarations are written to
+    # *output*; top-level core export functions are written to *definitions*
+    # using *layouts*, *endpoints*, and *symbols*.
     def initialize(@plan : Plan, @unit : Unit, functions : Array(WIT::Function), @key : String?, @output : Output, @definitions : Output,
                    @layouts : Layouts, @endpoints : Endpoints, @symbols : Symbols)
       @library = Library.new(@unit.scope, BUILTINS, "[export]#{@key || "$root"}")
@@ -25,6 +27,7 @@ module Awsm::Bindgen
       end
     end
 
+    # Returns a `GuestTypes` resolver scoped to *scope* within the current unit.
     private def types(scope : Scope) : GuestTypes
       GuestTypes.new(@plan, @unit, scope, @layouts, @endpoints)
     end
@@ -38,6 +41,8 @@ module Awsm::Bindgen
       @library.write(@output)
     end
 
+    # Emits a component-implemented resource module, destructor export, and
+    # method exports for *resource* and its *methods*.
     private def write_resource(resource : WIT::TypeDef, methods : Array(Signature)) : Nil
       scope = @unit.scope(resource)
       types = types(scope)
@@ -61,6 +66,8 @@ module Awsm::Bindgen
       methods.each { |signature| write_export(signature, outside, nil) }
     end
 
+    # Emits the `Guest` module, `.implement` registration method, and `.guest`
+    # accessor for the unit's exported functions.
     private def write_guest : Nil
       types = types(@unit.scope.reserved(GUEST))
       none = types(@unit.scope).external("Nil")
@@ -75,6 +82,7 @@ module Awsm::Bindgen
       @output.definition("def self.guest : #{GUEST}") { @output.line("@@guest || raise(#{"nothing implements #{what.delete('`')}".inspect})") }
     end
 
+    # Emits abstract method declarations for *signatures* using *types*.
     private def write_abstract(signatures : Array(Signature), types : GuestTypes) : Nil
       signatures.each do |signature|
         @output.docs(signature.function.metadata)
@@ -83,8 +91,9 @@ module Awsm::Bindgen
       end
     end
 
-    # Writes the core function for a function. A method is called on its first
-    # parameter, others on `receiver`.
+    # Writes the core export function (and post-return cleanup if needed) for
+    # *signature* referenced from *outside*. A method is called on its first
+    # parameter; free functions are called on *receiver*.
     private def write_export(signature : Signature, outside : Scope, receiver : String?) : Nil
       function = signature.function
       path = "#{@key || "$root"}##{function.name}"
@@ -98,8 +107,9 @@ module Awsm::Bindgen
       @definitions.definition("fun #{@symbols.next} = #{"cabi_post_#{path}".inspect}(p0 : Int32)") { @definitions.line("Awsm::Bindings::Call.finish") }
     end
 
-    # Writes a function that the host calls. What it does is in one of its own, which
-    # the entry calls again after it was interrupted.
+    # Writes an exported entry function at *path* with core signature *type*.
+    # The body is placed in a `NoInline` helper so `Runtime.enter` can re-enter
+    # it after an interruption.
     private def write_entry(path : String, type : ::Awsm::Types::FuncType, & : ->) : Nil
       name = @symbols.next
       signature = Library.signature(type)
@@ -111,6 +121,8 @@ module Awsm::Bindgen
       end
     end
 
+    # Writes the `[async-lift]` entry function and its `[callback]` resumption
+    # function at *path* for *signature* referenced from *outside* on *receiver*.
     private def write_async_export(signature : Signature, outside : Scope, receiver : String?, path : String) : Nil
       abi = @layouts.signature(signature.function, :lift, async: true)
       path = "[async-lift]#{path}"
@@ -125,6 +137,9 @@ module Awsm::Bindgen
       end
     end
 
+    # Emits the body of an exported function for *signature* using *abi*,
+    # lifting arguments from *outside*, invoking *receiver*, and lowering or
+    # returning the result.
     private def write_body(signature : Signature, outside : Scope, receiver : String?, abi : Component::Abi::Signature) : Nil
       function = signature.function
       types = types(outside)
@@ -160,8 +175,8 @@ module Awsm::Bindgen
       @definitions.line("Awsm::Bindings::Task.settle") unless @endpoints.empty?
     end
 
-    # Asynchronous functions return by calling a builtin, which takes the result
-    # like parameters.
+    # Emits the `[task-return]` call for an asynchronous *function* using
+    # *values* from *outside*, passing the result as flat values or in memory.
     private def write_return(function : WIT::Function, values : GuestValues, outside : Scope) : Nil
       result = function.result
       args = [] of String
@@ -188,14 +203,17 @@ module Awsm::Bindgen
   class Symbols
     @count = 0
 
+    # Creates a symbol allocator prefixed for *module_name*.
     def initialize(module_name : String)
       @prefix = "__awsm_#{Names.method(module_name.underscore)}"
     end
 
+    # Returns the next unique top-level function name.
     def next : String
       "#{@prefix}_#{(@count += 1) - 1}"
     end
 
+    # Returns the top-level function name used to emit world metadata.
     def metadata : String
       "#{@prefix}_world"
     end

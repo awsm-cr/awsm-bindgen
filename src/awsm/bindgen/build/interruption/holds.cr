@@ -11,7 +11,10 @@ module Awsm::Bindgen
     # The calls end with an exception themselves at times. So functions that rescue one
     # set the variable to what it was when they were called.
     class Holds
+      # Shorthand for `AST::Instruction`.
       private alias Instruction = AST::Instruction
+
+      # Shorthand for `AST::Opcode`.
       private alias Op = AST::Opcode
 
       # The variables that were added to the function.
@@ -56,11 +59,15 @@ module Awsm::Bindgen
         output[0, start] + [global(Op::GlobalGet), local(Op::LocalSet, before)] + output[start..]
       end
 
+      # Allocates a new `i32` local variable to save the prior hold state and
+      # returns its index.
       private def add_local : UInt32
         @locals << ::Awsm::Types::ValueType::I32
         (@count + @locals.size - 1).to_u32
       end
 
+      # Scans *body* for `try_table` catch clauses and records their target blocks
+      # in `@landings`.
       private def find_landings(body : AST::Expression) : Nil
         body.each do |instruction|
           case instruction
@@ -73,6 +80,7 @@ module Awsm::Bindgen
         end
       end
 
+      # Pushes *block* onto the label stack while scanning *body* for catch targets.
       private def find_landings(block : Instruction, body : AST::Expression) : Nil
         @labels << block.object_id
         find_landings(body)
@@ -97,10 +105,12 @@ module Awsm::Bindgen
         output
       end
 
+      # Builds a variable instruction accessing the `@held` global with *opcode*.
       private def global(opcode : Op) : Instruction
         AST::VarInstruction.new(opcode, @held).as(Instruction)
       end
 
+      # Builds a variable instruction accessing local *index* with *opcode*.
       private def local(opcode : Op, index : UInt32) : Instruction
         AST::VarInstruction.new(opcode, index).as(Instruction)
       end

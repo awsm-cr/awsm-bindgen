@@ -4,10 +4,12 @@ module Awsm::Bindings::Runtime
   class Signal
     # Lets the fiber go on when it has waited long enough.
     private class Deadline < Timer
+      # Creates a deadline timer bound to *signal* and the current fiber.
       def initialize(@signal : Signal)
         super(Fiber.current)
       end
 
+      # Marks the associated signal as expired and wakes its waiting fiber.
       def fire : Nil
         @signal.expire
       end
@@ -36,12 +38,14 @@ module Awsm::Bindings::Runtime
       !@expired
     end
 
+    # Wakes the fiber waiting on this signal, if any.
     def notify : Nil
       fiber = @fiber || return
       @fiber = nil
       fiber.enqueue
     end
 
+    # Marks this signal as expired due to a timeout and wakes its waiting fiber.
     protected def expire : Nil
       @expired = true
       notify

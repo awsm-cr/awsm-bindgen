@@ -7,6 +7,7 @@ module Awsm::Bindgen
     # addresses. The garbage collector would keep what is there. So it skips
     # the segment that the linker puts first.
     module Constants
+      # Name of the read-only data segment in the WebAssembly name section.
       private NAME = ".rodata"
 
       # The subsection of the names of data segments.
@@ -22,6 +23,8 @@ module Awsm::Bindgen
         start &+ segment.init.size
       end
 
+      # Returns the constant base address of data *segment*, or `nil` if its offset
+      # is not a single `i32.const` instruction.
       private def self.address(segment : AST::Data) : UInt32?
         offset = segment.offset
         first = offset[0]? if offset && offset.size == 1

@@ -5,12 +5,15 @@ module Awsm::Bindgen
     @host : Array(Signature)
     @methods : Hash(WIT::TypeDef, Array(Signature))
 
+    # Creates an import writer for *unit* within *plan*, emitting into *output*.
     def initialize(@plan : Plan, @unit : Unit, @output : Output)
       @types = HostTypes.new(@plan, @unit, @unit.scope, "_context")
       @host = signatures(@unit.free_functions)
       @methods = @unit.resources.to_h { |resource| {resource, signatures(@unit.methods(resource), ["drop"])} }
     end
 
+    # Builds `Signature` wrappers for *functions*, avoiding *reserved* method
+    # names and reserving the `caller` parameter name.
     private def signatures(functions : Array(WIT::Function), reserved = [] of String) : Array(Signature)
       names = Names.new(Names::METHODS + reserved)
       functions.map { |function| Signature.new(function, names, {"caller"}) }
@@ -26,12 +29,16 @@ module Awsm::Bindgen
       !host? && @methods.empty? && @unit.resource_aliases.empty?
     end
 
+    # Emits resource modules (or external handle aliases) and the `Host` trait
+    # module for the unit.
     def write : Nil
       return write_handles if @unit.external?
       @methods.each { |resource, methods| write_resource(resource, methods) }
       write_host if host?
     end
 
+    # Emits `Awsm::Component::Resource` aliases for resources belonging to an
+    # external interface.
     private def write_handles : Nil
       @methods.each_key do |resource|
         @output.docs(resource.metadata)
@@ -40,10 +47,13 @@ module Awsm::Bindgen
       end
     end
 
+    # Returns the `caller` parameter declaration string using *types*.
     private def caller_param(types : HostTypes) : String
       "caller : #{types.runtime("Caller")}"
     end
 
+    # Emits a host-implemented resource module for *resource* with its abstract
+    # *methods* and default `#drop` hook.
     private def write_resource(resource : WIT::TypeDef, methods : Array(Signature)) : Nil
       scope = @unit.scope(resource)
       types = HostTypes.new(@plan, @unit, scope)
@@ -60,6 +70,8 @@ module Awsm::Bindgen
       end
     end
 
+    # Emits the `Host` module declaring abstract methods for the unit's free
+    # functions.
     private def write_host : Nil
       scope = @unit.scope.reserved("Host")
       types = HostTypes.new(@plan, @unit, scope)
@@ -67,10 +79,13 @@ module Awsm::Bindgen
       @output.definition("module Host") { write_abstract(@host, types) }
     end
 
+    # Returns a human-readable description of the interface or world for doc
+    # comments in generated bindings.
     private def description : String
       @unit.key.try { |key| "the interface `#{key}`" } || "the world `#{@plan.world.name}` itself"
     end
 
+    # Emits abstract method declarations for *signatures* using *types*.
     private def write_abstract(signatures : Array(Signature), types : HostTypes) : Nil
       signatures.each do |signature|
         @output.docs(signature.function.metadata)
@@ -101,11 +116,14 @@ module Awsm::Bindgen
       end
     end
 
+    # Emits the linker registration body for the unit's resources and functions.
     private def write_definitions : Nil
       return write_items("linker") unless key = @unit.key
       @output.block("linker.interface(#{key.inspect}) do |interface|") { write_items("interface") }
     end
 
+    # Emits resource and function registrations onto *target* (`linker` or
+    # `interface`).
     private def write_items(target : String) : Nil
       @unit.types.each_value do |resource|
         next unless resource.resource?
@@ -123,10 +141,14 @@ module Awsm::Bindgen
       end
     end
 
+    # Returns a reference to the root `WORLD` constant from the current unit's
+    # scope.
     private def world : String
       @unit.scope.reference(@plan.root, "WORLD")
     end
 
+    # Emits a linker function registration on *target* for *signature*, calling
+    # it on *receiver* and skipping *offset* leading arguments for methods.
     private def write_function(target : String, signature : Signature, receiver : String, offset : Int32) : Nil
       function = signature.function
       return write_direct(target, signature, receiver) if direct?(function)
@@ -146,12 +168,15 @@ module Awsm::Bindgen
       end
     end
 
-    # Whether the function can work on the memory of the component. Others may have to
-    # wait on a fiber of their own, or pass handles.
+    # Returns whether *function* can operate directly on component memory via
+    # `direct_func`. Other functions may need their own fiber or pass handles.
     private def direct?(function : WIT::Function) : Bool
       !function.async? && @plan.direct?(function.result) && function.params.all? { |param| @plan.direct?(param.type) }
     end
 
+    # Emits a `direct_func` linker registration on *target* for *signature*,
+    # invoking it on *receiver* with direct-memory argument reads and result
+    # writes.
     private def write_direct(target : String, signature : Signature, receiver : String) : Nil
       function = signature.function
       name = function.name.inspect

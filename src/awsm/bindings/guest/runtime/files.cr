@@ -10,6 +10,7 @@ end
 
 # :nodoc:
 class Crystal::EventLoop::Wasi
+  # Opens *path* with *flags* and *permissions* via `LibC.open`, returning the handle and blocking flag or an `Errno`.
   def open(path : String, flags : Int32, permissions : File::Permissions, blocking : Bool?) : {System::FileDescriptor::Handle, Bool} | Errno
     descriptor = LibC.open(path.check_no_null_byte, flags, permissions)
     descriptor == -1 ? Errno.value : {descriptor, true}
@@ -21,6 +22,7 @@ module Crystal::System::File
   # The current directory.
   private CURRENT = -2
 
+  # Checks whether *path* is accessible with *mode* using WASI-compatible `faccessat` flags.
   private def self.accessible?(path, mode, *, follow_symlinks = true)
     path.check_no_null_byte
     unless follow_symlinks
@@ -36,12 +38,14 @@ module Crystal::System::File
     LibC.faccessat(CURRENT, path, access, 0) == 0
   end
 
+  # Sets the access (*atime*) and modification (*mtime*) timestamps of *filename*.
   def self.utime(atime : ::Time, mtime : ::Time, filename : String) : Nil
     times = StaticArray[Crystal::System::Time.to_timespec(atime), Crystal::System::Time.to_timespec(mtime)]
     return if LibC.utimensat(CURRENT, filename.check_no_null_byte, times, 0) == 0
     raise ::File::Error.from_errno("Error setting time on file", file: filename)
   end
 
+  # Unlinks *path*, optionally raising if the file does not exist when *raise_on_missing* is true.
   def self.delete(path : String, *, raise_on_missing : Bool) : Bool
     return true unless LibC.unlink(path.check_no_null_byte) == -1
     return false if !raise_on_missing && ::File::NotFoundError.os_error?(Errno.value)
@@ -60,6 +64,7 @@ struct Crystal::FdLock
     awsm_fail if closed?
   end
 
+  # Raises `IO::Error` for operations attempted on a closed file descriptor.
   @[NoInline]
   private def awsm_fail : NoReturn
     raise IO::Error.new("Closed")
@@ -75,6 +80,7 @@ struct Crystal::FdLock
 end
 
 class IO::FileDescriptor
+  # Reads directly into *slice* from an in-memory pipe or the underlying WASI descriptor.
   private def unbuffered_read(slice : Bytes) : Int32
     if pipe = @awsm_pipe
       return pipe.perform(:read, self, slice)
@@ -83,6 +89,7 @@ class IO::FileDescriptor
     system_read(slice)
   end
 
+  # Writes *slice* directly to an in-memory pipe or the underlying WASI descriptor.
   private def unbuffered_write(slice : Bytes) : Nil
     if pipe = @awsm_pipe
       pipe.perform(:write, self, slice)
@@ -97,6 +104,7 @@ class IO::FileDescriptor
     LibC.exit 141
   end
 
+  # Closes the in-memory pipe or underlying WASI descriptor.
   private def unbuffered_close : Nil
     return if @closed
     @closed = true
@@ -124,10 +132,12 @@ module Crystal::System::FileDescriptor
     FileDescriptor.fcntl(fd, cmd, arg)
   end
 
+  # Returns true if *fd* is in blocking mode.
   def self.get_blocking(fd : Handle)
     fcntl(fd, LibC::F_GETFL) & LibC::O_NONBLOCK == 0
   end
 
+  # Sets the blocking mode of *fd* to *value*.
   def self.set_blocking(fd : Handle, value : Bool)
     flags = fcntl(fd, LibC::F_GETFL)
     fcntl(fd, LibC::F_SETFL, value ? flags & ~LibC::O_NONBLOCK.to_i32 : flags | LibC::O_NONBLOCK)

@@ -86,6 +86,7 @@ module Awsm::Bindings
     # Whether the host called something that has not returned yet.
     @@inside = false
 
+    # Restores the outer `{inside, interruptible}` state after leaving `.enter`.
     private def self.finish(outer : {Bool, Bool}) : Nil
       @@inside, @@interruptible = outer
     end
@@ -110,6 +111,7 @@ module Awsm::Bindings
       end
     end
 
+    # Prints an unhandled *error* to stderr and aborts the WebAssembly instance.
     @[NoInline]
     private def self.fail(error : Exception) : NoReturn
       @@interruptible = false
@@ -156,6 +158,7 @@ module Awsm::Bindings
       fiber.awsm_context.value.stack_top = Pointer(Void).new(stack_top.to_u64!)
     end
 
+    # Restores `Machine` frame and stack-limit globals for *fiber* and re-enables interruption.
     private def self.resume_machine(fiber : Fiber) : Nil
       Machine.frames = fiber.awsm_context.value.frames
       Machine.limit = stack_start(fiber) &+ RESERVE
@@ -334,6 +337,7 @@ module Awsm::Bindings
       false
     end
 
+    # Aborts with a diagnostic if fiber switching is currently disallowed.
     private def self.check_switchable : Nil
       return if @@interruptible && @@unswitchable == 0
       what = @@unswitchable > 0 ? "a constant or class variable is initialized" : "a resource is dropped"

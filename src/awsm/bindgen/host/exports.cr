@@ -2,10 +2,11 @@ module Awsm::Bindgen
   # :nodoc:
   # Writes what a component implements: the exports of a world.
   class Exports
+    # Creates an export writer for *plan* targeting *output*.
     def initialize(@plan : Plan, @output : Output)
     end
 
-    # Writes the class for an exported interface.
+    # Writes the wrapper class for an exported interface *unit*.
     def write_interface(unit : Unit) : Nil
       @output.docs(unit.item.metadata)
       @output.line("#") if unit.item.metadata.docs
@@ -21,7 +22,8 @@ module Awsm::Bindgen
       end
     end
 
-    # For hosts that take components which only export some of the interfaces.
+    # Emits the `.from?` lookup helper on an exported interface class for *unit*
+    # using *types*, allowing hosts to probe optional exports.
     private def write_lookup(unit : Unit, types : HostTypes) : Nil
       @output.comment("The interface of an instance of `component`, or nil if that does not export it. Other than `instantiate`,")
       @output.comment("this does not need the component to export everything that the world does.")
@@ -32,6 +34,7 @@ module Awsm::Bindgen
       end
     end
 
+    # Emits a `GuestResource` subclass for an exported *resource* in *unit*.
     private def write_resource(unit : Unit, resource : WIT::TypeDef) : Nil
       scope = unit.scope(resource)
       types = HostTypes.new(@plan, unit, scope, "@context")
@@ -43,6 +46,9 @@ module Awsm::Bindgen
       end
     end
 
+    # Emits typed wrapper methods for *functions* using *types*, calling into
+    # the component under export *path* while avoiding *reserved* method names
+    # and tracking allocations in *names*.
     private def write_functions(functions : Array(WIT::Function), types : HostTypes, path : String, reserved = [] of String, names = Names.new(Names::METHODS + reserved.to_a)) : Nil
       functions.each do |function|
         signature = Signature.new(function, names)
@@ -83,8 +89,8 @@ module Awsm::Bindgen
       end
     end
 
-    # Method names for the exported interfaces. They include the package only when
-    # several interfaces have the same name.
+    # Computes accessor method names for the exported interfaces using *names*.
+    # Includes the package prefix only when several interfaces share a short name.
     private def accessors(names : Names) : Array({String, Unit})
       short = @plan.exports.map { |unit| unit.item.as(WIT::Interface).name.try { |name| unit.key.try(&.includes?('/')) ? name : nil } || unit.key.not_nil! }
       counts = short.tally

@@ -23,6 +23,8 @@ module Awsm::Bindings
     @reader : Component::StreamReader?
     @lift : Proc(Component::Value, T)?
 
+    # Creates a host-produced stream whose elements are written by *producer*
+    # once the stream is lowered to a component.
     def initialize(&producer : StreamWriter(T) ->)
       @producer = producer
     end
@@ -32,10 +34,12 @@ module Awsm::Bindings
       Stream(U).new { |writer| writer.write(items); nil }
     end
 
+    # Wraps a component-provided *reader* and element lifting proc *lift*.
     protected def initialize(@reader : Component::StreamReader, @lift : Component::Value -> T)
     end
 
     # :nodoc:
+    # Lifts an untyped component stream reader *value* using *lift* for each element.
     def self.lift(value : Component::Value?, &lift : Component::Value -> T) : self
       new(value.as(Component::StreamReader), lift)
     end
@@ -84,14 +88,23 @@ module Awsm::Bindings
       @reader.try(&.close)
     end
 
+    # Returns the underlying component reader, raising if this stream was not received from a component.
     private def reader : Component::StreamReader
       @reader || raise Component::ValueError.new("only streams received from a component can be read")
     end
   end
 
   # Takes the elements of a `Stream` that is passed to a component.
+  #
+  # ```
+  # Stream(String).new do |writer|
+  #   writer.send("hello")
+  #   writer.write(["world", "!"])
+  # end
+  # ```
   class StreamWriter(T)
     # :nodoc:
+    # Wraps a component stream *writer* and element lowering proc *lower*.
     def initialize(@writer : Component::StreamWriter, @lower : T -> Component::Value)
     end
 
@@ -145,14 +158,18 @@ module Awsm::Bindings
     @reader : Component::FutureReader?
     @lift : Proc(Component::Value, T)?
 
+    # Creates a host-produced future whose value is computed by *producer*
+    # once the future is lowered to a component.
     def initialize(&producer : -> T)
       @producer = producer
     end
 
+    # Wraps a component-provided *reader* and payload lifting proc *lift*.
     protected def initialize(@reader : Component::FutureReader, @lift : Component::Value -> T)
     end
 
     # :nodoc:
+    # Lifts an untyped component future reader *value* using *lift* for its payload.
     def self.lift(value : Component::Value?, &lift : Component::Value -> T) : self
       new(value.as(Component::FutureReader), lift)
     end

@@ -7,9 +7,12 @@ module Awsm::Bindgen
     @blank = false
     @empty = true
 
+    # Creates an `Output` writer targeting *io*.
     def initialize(@io : IO)
     end
 
+    # Writes *text* at the current indentation level, emitting a pending blank
+    # line first if `#gap` was requested.
     def line(text : String) : Nil
       @io << '\n' if @blank
       @blank = false
@@ -28,6 +31,8 @@ module Awsm::Bindgen
       @blank = !@empty
     end
 
+    # Writes *header*, indents for the duration of the block, and closes it with
+    # `end`.
     def block(header : String, & : ->) : Nil
       line(header)
       @depth += 1
@@ -72,6 +77,8 @@ module Awsm::Bindgen
       docs(metadata.docs, metadata.deprecated)
     end
 
+    # Writes documentation comments from *text* and an optional *deprecated*
+    # version string, escaping leading Crystal doc directives.
     def docs(text : String?, deprecated : String? = nil) : Nil
       # Crystal gives a meaning to some first lines.
       comment(text.lstrip.sub(/\A:(\w+):/, "\\1:")) if text && !text.blank?

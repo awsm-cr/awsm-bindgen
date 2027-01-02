@@ -15,7 +15,10 @@ module Awsm::Bindings::Runtime
     @size = 0
     @readable = Signal.new
     @writable = Signal.new
+    # Returns true if the read end of this pipe has been closed.
     getter? read_closed = false
+
+    # Returns true if the write end of this pipe has been closed.
     getter? write_closed = false
 
     # Reads what there is, and waits if that is nothing. Returns 0 at the end, and nil if
@@ -67,6 +70,7 @@ module Awsm::Bindings::Runtime
       wake
     end
 
+    # Wakes any fibers waiting to read from or write to this pipe.
     private def wake : Nil
       @readable.notify
       @writable.notify
@@ -91,6 +95,7 @@ module Awsm::Bindings::Runtime
     # Numbers for descriptors. WASI does not get that far.
     @@last : Int32 = 1 << 30
 
+    # Returns the next synthetic file descriptor number for an in-memory pipe end.
     def self.next_number : Int32
       @@last += 1
     end
@@ -108,13 +113,16 @@ module Awsm::Bindings::Runtime
       {IO::FileDescriptor.new(awsm_pipe: PipeEnd.new(pipe, writer: false)), IO::FileDescriptor.new(awsm_pipe: PipeEnd.new(pipe, writer: true))}
     end
 
+    # Creates a pipe end wrapping *pipe* as either the write end (*writer* true) or read end.
     def initialize(@pipe : Pipe, @writer : Bool)
     end
 
+    # Dispatches *operation* on *file* with *slice* through the registered pipe handler.
     def perform(operation : Operation, file : IO::FileDescriptor, slice : Bytes = Bytes.empty) : Int32
       @@handler.try(&.call(operation, self, file, slice, 0_f32)) || 0
     end
 
+    # Reads bytes from the pipe into *slice*, respecting `file.read_timeout`.
     protected def read(file : IO::FileDescriptor, slice : Bytes) : Int32
       raise IO::Error.new("File not open for reading", target: file) if @writer
       count = file.@fd_lock.read { @pipe.read(slice, file.read_timeout) }
@@ -123,6 +131,7 @@ module Awsm::Bindings::Runtime
       count
     end
 
+    # Writes all bytes in *slice* to the pipe, respecting `file.write_timeout`.
     protected def write(file : IO::FileDescriptor, slice : Bytes) : Int32
       raise IO::Error.new("File not open for writing", target: file) unless @writer
       until slice.empty?
@@ -137,10 +146,12 @@ module Awsm::Bindings::Runtime
       0
     end
 
+    # Raises `IO::Error` if *file* is already closed.
     private def check_open(file : IO::FileDescriptor) : Nil
       raise IO::Error.new("Closed stream", target: file) if file.closed?
     end
 
+    # Closes this pipe end on *file* while coordinating with its `FdLock`.
     protected def close(file : IO::FileDescriptor) : Int32
       # Fibers that wait have to notice before this one can go on.
       file.@fd_lock.try_close? { abandon }
@@ -156,15 +167,18 @@ end
 
 class IO::FileDescriptor
   # :nodoc:
+  # Returns the in-memory `PipeEnd` backing this descriptor, if any.
   getter awsm_pipe : Awsm::Bindings::Runtime::PipeEnd?
 
   # :nodoc:
+  # Creates a file descriptor backed by the in-memory *awsm_pipe*.
   def initialize(*, @awsm_pipe : Awsm::Bindings::Runtime::PipeEnd)
     @volatile_fd = Atomic.new(Awsm::Bindings::Runtime::PipeEnd.next_number)
     @closed = false
     @close_on_finalize = true
   end
 
+  # Closes the descriptor or abandons its in-memory pipe when garbage collected.
   def finalize : Nil
     return if closed? || !close_on_finalize?
     if pipe = @awsm_pipe
@@ -178,6 +192,7 @@ end
 
 # :nodoc:
 class Crystal::EventLoop::Wasi
+  # Creates a connected pair of in-memory pipe file descriptors.
   def pipe(read_blocking : Bool?, write_blocking : Bool?) : {IO::FileDescriptor, IO::FileDescriptor}
     Awsm::Bindings::Runtime::PipeEnd.pair
   end

@@ -16,8 +16,10 @@ module Awsm::Bindgen
       # Whether to stop at the core module.
       property? core = false
 
-      # Arguments for the compiler, such as `-Dflag`, and for the linker.
+      # Arguments passed to the Crystal compiler, such as `-Dflag`.
       property compiler_flags = [] of String
+
+      # Arguments passed to `wasm-ld`, such as library search paths and `-l` flags.
       property link_flags = [] of String
     end
 
@@ -28,6 +30,8 @@ module Awsm::Bindgen
     # so that using too much traps.
     private STACK = {"-z", "stack-size=1048576", "--stack-first"}
 
+    # Creates a builder with *options*, using *tools* for the WASI SDK and adapters
+    # and writing tool output to *log*.
     def initialize(@options : Options, @tools : Tools, @log : IO = STDERR)
     end
 
@@ -88,13 +92,17 @@ module Awsm::Bindgen
       run(crystal, {"env", "CRYSTAL_LIBRARY_PATH"}).chomp.split(Process::PATH_DELIMITER).map { |path| "-L#{path}" }
     end
 
+    # Returns the Crystal compiler executable from `CRYSTAL` or `"crystal"`.
     private def crystal : String
       ENV["CRYSTAL"]?.presence || "crystal"
     end
 
-    # Files that need others first, because Crystal leaves these out for WebAssembly.
+    # Standard library files that require `LEFT_OUT` files first because Crystal
+    # omits them on WebAssembly targets.
     private INCOMPLETE = {"http", "http/client", "http/server", "http/web_socket"}
-    private LEFT_OUT   = {"http/request", "http/client/response"}
+
+    # Standard library files omitted on WebAssembly that `INCOMPLETE` depends on.
+    private LEFT_OUT = {"http/request", "http/client/response"}
 
     # Where Crystal looks for files. A directory with replacements comes first.
     private def search_path(directory : String) : String
@@ -120,6 +128,8 @@ module Awsm::Bindgen
     # What the linker has to export besides what `Interruption` needs.
     @exports = [] of String
 
+    # Links the compiled object file in *directory* with *libraries* and the WASI
+    # sysroot into a core WebAssembly module, returning its path.
     private def link(directory : String, libraries : Array(String)) : String
       output = File.join(directory, "program.wasm")
       entry = @component ? "--no-entry" : "--entry=_start"
@@ -140,6 +150,8 @@ module Awsm::Bindgen
       Binary::Encoder.encode(mod)
     end
 
+    # Wraps the core WebAssembly module *core* into a WebAssembly component using
+    # the appropriate WASI preview 1 adapter and any needed runtime world metadata.
     private def component(core : Bytes) : Bytes
       kind = @component ? "reactor" : "command"
       adapter = File.open(@tools.adapter(kind), &.getb_to_end)

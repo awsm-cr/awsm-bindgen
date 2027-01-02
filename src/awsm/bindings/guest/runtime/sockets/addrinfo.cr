@@ -39,10 +39,12 @@ module Awsm::Bindings::Runtime::Sockets
       fail(LibC::EAI_NONAME, domain, service, type, protocol) unless found
     end
 
+    # Raises `Socket::Addrinfo::Error` for WASI name resolution error code *error*.
     private def self.fail(error : Int32, domain : String, service, type : ::Socket::Type, protocol : ::Socket::Protocol) : NoReturn
       raise ::Socket::Addrinfo::Error.from_os_error(nil, Errno.new(error), domain: domain, type: type, protocol: protocol, service: service)
     end
 
+    # Resolves *service* (port number or well-known service name) to a port integer, or nil if invalid.
     private def self.port(service) : Int32?
       case service
       when Nil then 0
@@ -67,6 +69,7 @@ end
 
 struct Socket::Addrinfo
   class Error
+    # Returns human-readable messages for WASI `EAI_AGAIN` and `EAI_FAIL` error codes.
     def self.os_error_message(os_error : Errno | WinError, *, type, service, protocol, **opts)
       case os_error.value
       when LibC::EAI_AGAIN then "Temporary failure in name resolution"
@@ -87,20 +90,24 @@ module Crystal::System::Addrinfo
   end
 
   # :nodoc:
+  # Creates an `Addrinfo` from a resolved *address*, socket *type*, and *protocol*.
   def initialize(address : ::Socket::IPAddress, @type : ::Socket::Type, @protocol : ::Socket::Protocol)
     @family = address.family
     @size = address.size
     @awsm_address = address
   end
 
+  # Returns the resolved `Socket::IPAddress`.
   def system_ip_address : ::Socket::IPAddress
     @awsm_address.as(::Socket::IPAddress)
   end
 
+  # Returns the underlying `LibC::Sockaddr*` pointer for the resolved IP address.
   def to_unsafe : LibC::Sockaddr*
     system_ip_address.to_unsafe
   end
 
+  # Resolves *domain* and *service* via `Awsm::Bindings::Runtime::Sockets::Names.resolve` and yields each `Socket::Addrinfo`.
   def self.getaddrinfo(domain, service, family, type, protocol, timeout, flags = 0, & : ::Socket::Addrinfo ->)
     Awsm::Bindings::Runtime::Sockets::Names.resolve(domain, service, family, type, protocol, timeout) do |address|
       yield ::Socket::Addrinfo.new(address, type, protocol)

@@ -20,15 +20,25 @@ module Awsm::Bindgen
   # linking, `.link` adds a copy of the table of functions that has the twins instead, so
   # that this only adds the size of the table to the number of the function.
   class Procs
-    # What the names of functions and variables for `.link` start with. Numbers follow.
+    # Prefix for router functions generated for `.link`. Numbers follow.
     ROUTER = "__awsm_proc."
-    TWINS  = "__awsm_twins."
 
-    private NAME  = /(?:"[^"]*"|[\w.$-]+)/
+    # Prefix for constant pointer tables pairing original procs with their twins.
+    TWINS = "__awsm_twins."
+
+    # Matches an LLVM IR identifier (quoted or bare).
+    private NAME = /(?:"[^"]*"|[\w.$-]+)/
+
+    # Matches an LLVM IR function definition or declaration header.
     private START = /\A(?:define|declare) (?:(?:internal|private|dso_local|noundef|signext|zeroext) )*(.+?) @(#{NAME})\(/
-    private TAKEN = /\A\s+store ptr @(#{NAME}), /
-    private CALL  = /\A(\s+(?:%#{NAME} = )?(?:tail )?(?:call|invoke) )(%"[^"]*"|%[\w.]+|[a-z]\w*|[{\[<][^@]*[}\]>]) (%#{NAME})\(/
 
+    # Matches an instruction storing a function pointer (taking a function's address).
+    private TAKEN = /\A\s+store ptr @(#{NAME}), /
+
+    # Matches an indirect `call` or `invoke` through a register operand.
+    private CALL = /\A(\s+(?:%#{NAME} = )?(?:tail )?(?:call|invoke) )(%"[^"]*"|%[\w.]+|[a-z]\w*|[{\[<][^@]*[}\]>]) (%#{NAME})\(/
+
+    # Metadata for an LLVM function whose address may be passed as a proc.
     private record Function, name : String, result : String, parameters : Array(String), returns : Bool
 
     @functions = {} of Array(String) => Array(Function)
@@ -37,6 +47,8 @@ module Awsm::Bindgen
     @twins = {} of String => Array(Function)
     @count = 0
 
+    # Scans the LLVM IR in *ir* and records functions whose addresses are taken
+    # or that represent Crystal procs, grouped by parameter signature.
     def add_functions(ir : IO) : Nil
       taken = Set(String).new
       functions = [] of Function
@@ -85,6 +97,9 @@ module Awsm::Bindgen
       names
     end
 
+    # Emits a wrapper function named *name* into *output* that forwards all
+    # arguments to *function* and returns *result* (or traps if *function* is
+    # `NoReturn`).
     private def write_twin(output : IO, name : String, function : Function, result : String) : Nil
       parameters = function.parameters.map_with_index { |type, i| "#{type} %#{i}" }.join(", ")
       output.puts "define internal #{result} #{name}(#{parameters}) {"
@@ -132,7 +147,10 @@ module Awsm::Bindgen
       types
     end
 
+    # Shorthand for `AST::Instruction`.
     private alias Instruction = AST::Instruction
+
+    # Shorthand for `AST::Opcode`.
     private alias Op = AST::Opcode
 
     # Adds the copies of the table to a linked module.
@@ -167,11 +185,14 @@ module Awsm::Bindgen
       table
     end
 
+    # Extracts the `i32.const` value from a single-instruction *expression*, if any.
     private def self.constant(expression : AST::Expression?) : UInt32?
       value = expression.try(&.first?)
       value.value.to_u32! if value.is_a?(AST::I32ConstInstruction)
     end
 
+    # Returns the linear-memory address of the exported constant global *name* in
+    # *mod*, or raises `BuildError`.
     private def self.address(mod : AST::Module, name : String) : UInt32
       export = mod.exports.find { |candidate| candidate.name == name }
       (export && constant(mod.globals[export.index - mod.import_global_count].init)) || raise BuildError.new("the program does not have #{name}")
@@ -201,6 +222,8 @@ module Awsm::Bindgen
       end
     end
 
+    # Rewrites calls to router functions in *body* into table-index offsets based
+    # on *routers* and the original table *size*.
     private def self.route(body : AST::Expression, routers : Hash(UInt32, Int32), size : Int32) : AST::Expression
       output = AST::Expression.new(body.size)
       body.each do |instruction|

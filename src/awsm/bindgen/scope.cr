@@ -4,10 +4,14 @@ module Awsm::Bindgen
   # makes it possible to refer to others by names that are short, but not
   # shadowed.
   class Scope
+    # The Crystal constant name (or root module path) of this scope.
     getter name : String
+
+    # The enclosing scope, or `nil` for the root scope.
     getter parent : Scope?
 
-    # `name` may be a path when there is no parent.
+    # Creates a scope with *name*, optional *parent*, and *reserved* constant names.
+    # *name* may be a qualified path (such as `"App::Plugin"`) when *parent* is `nil`.
     def initialize(@name : String, @parent : Scope? = nil, reserved : Enumerable(String) = [] of String)
       @names = Names.new(reserved)
     end
@@ -66,6 +70,7 @@ module Awsm::Bindgen
       chain.find(&.defines?(name))
     end
 
+    # Returns `true` if this scope defines or reserves a constant named *name*.
     protected def defines?(name : String) : Bool
       @names.taken?(name)
     end

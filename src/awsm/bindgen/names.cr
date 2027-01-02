@@ -17,11 +17,13 @@ module Awsm::Bindgen
       pointerof pretty_inspect pretty_print puts raise same tap to_s to_unsafe try unsafe_as
     )
 
+    # Creates a name allocator pre-populated with *reserved* identifiers.
     def initialize(reserved : Enumerable(String) = [] of String)
       @taken = Set(String).new
       @taken.concat(reserved)
     end
 
+    # Reserves and returns *name*, appending underscores until it is unique.
     def allocate(name : String) : String
       until @taken.add?(name)
         name += "_"
@@ -29,17 +31,18 @@ module Awsm::Bindgen
       name
     end
 
+    # Returns `true` if *name* is already reserved or allocated.
     def taken?(name : String) : Bool
       @taken.includes?(name)
     end
 
-    # The name of a constant for a WIT name or a list of them: `HttpStatus` for
+    # Returns the Crystal constant name for a WIT *name*: `HttpStatus` for
     # `http-status` and `HTTP-status`.
     def self.constant(name : String) : String
       name.split(/[^A-Za-z0-9]+/).join(&.downcase.capitalize)
     end
 
-    # The name of a method or variable for a WIT name.
+    # Returns the Crystal method or variable name for a WIT *name*.
     def self.method(name : String) : String
       name.gsub(/[^A-Za-z0-9]+/, "_").downcase
     end

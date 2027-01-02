@@ -7,11 +7,13 @@ module Awsm::Bindings::Runtime::Sockets
     # How much memory one needs.
     SIZE = 32
 
+    # Returns the TCP or UDP port number.
     getter port : UInt16
 
     # The address in the order in which it is written: four bytes, or eight groups.
     getter parts : StaticArray(UInt16, 8)
 
+    # Creates a WASI socket address with IPv6 flag *v6*, address *parts*, *port*, *flow*, and *scope*.
     def initialize(@v6 : Bool, @parts : StaticArray(UInt16, 8), @port : UInt16, @flow : UInt32 = 0_u32, @scope : UInt32 = 0_u32)
     end
 
@@ -20,12 +22,14 @@ module Awsm::Bindings::Runtime::Sockets
       new(v6, StaticArray(UInt16, 8).new(0_u16), 0_u16)
     end
 
+    # Converts a Crystal `Socket::Addrinfo` or `Socket::Address` into a WASI `Address`.
     def self.from(address : ::Socket::Addrinfo | ::Socket::Address) : self
       ip = address.is_a?(::Socket::Addrinfo) ? address.ip_address : address
       raise ::Socket::Error.new("Only IP addresses can be used in WebAssembly") unless ip.is_a?(::Socket::IPAddress)
       from(ip)
     end
 
+    # Converts a Crystal `Socket::IPAddress` into a WASI `Address`.
     def self.from(address : ::Socket::IPAddress) : self
       parts = StaticArray(UInt16, 8).new(0_u16)
       if address.family.inet6?
@@ -40,10 +44,12 @@ module Awsm::Bindings::Runtime::Sockets
       end
     end
 
+    # Converts *number* from network byte order (big-endian) to host byte order.
     private def self.swap(number : UInt32) : UInt32
       IO::ByteFormat::BigEndian.decode(UInt32, pointerof(number).as(UInt8*).to_slice(4))
     end
 
+    # Converts this WASI address into a Crystal `Socket::IPAddress` using *port*.
     def to_ip_address(port : Int = @port) : ::Socket::IPAddress
       if @v6
         ::Socket::IPAddress.v6(@parts, port.to_u16, @scope.to_i32!)
@@ -52,6 +58,7 @@ module Awsm::Bindings::Runtime::Sockets
       end
     end
 
+    # Returns true if this is an IPv6 address.
     def v6? : Bool
       @v6
     end
@@ -73,6 +80,7 @@ module Awsm::Bindings::Runtime::Sockets
       end
     end
 
+    # Writes this address in WASI `ip-socket-address` canonical ABI layout at *to*.
     def store(to : UInt8*) : Nil
       to.value = @v6 ? 1_u8 : 0_u8
       (to + 4).as(UInt16*).value = @port
@@ -91,6 +99,7 @@ module Awsm::Bindings::Runtime::Sockets
       new(v6, load_parts(from + 2, v6), 0_u16)
     end
 
+    # Loads IPv4 or IPv6 address segments from canonical ABI memory at *from*.
     private def self.load_parts(from : UInt8*, v6 : Bool) : StaticArray(UInt16, 8)
       parts = StaticArray(UInt16, 8).new(0_u16)
       if v6

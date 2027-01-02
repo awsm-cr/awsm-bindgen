@@ -3,26 +3,31 @@ module Awsm::Bindgen
   # Writes how a function passes values on and receives them: as core values, or
   # in memory if there are too many.
   class GuestValues
+    # Shorthand for `Layouts::Layout`.
     private alias Layout = Layouts::Layout
 
-    # `types` is for the place where the code is written.
+    # Creates a value marshaler using *types* for the target scope and emitting
+    # temporary statements into *output*.
     def initialize(@types : GuestTypes, @output : Output)
       @flat = Flat.new(@types)
       @variables = 0
     end
 
+    # Returns the next unique temporary variable name (`_a0`, `_a1`, ...).
     private def variable : String
       "_a#{(@variables += 1) - 1}"
     end
 
+    # Emits a temporary call-scoped allocation for *layout* and returns its
+    # variable name.
     private def allocate(layout : Layout) : String
       name = variable
       @output.line("#{name} = _call.allocate(#{layout.size})")
       name
     end
 
-    # Writes what is needed to pass on the values of expressions, and returns the
-    # core values.
+    # Emits statements to lower *items* (`{type, expression}` pairs) and returns
+    # the flattened core value expressions.
     def give(items : Array({WIT::Type, String})) : Array(String)
       items.flat_map do |type, value|
         @types.lower(type, value) || begin
@@ -34,7 +39,8 @@ module Awsm::Bindgen
       end
     end
 
-    # Like `#give`, but in memory. Returns the address.
+    # Like `#give`, but writes *items* contiguously into linear memory and
+    # returns the resulting address expression.
     def give_in_memory(items : Array({WIT::Type, String})) : String
       layout = @types.layouts.record(items.map(&.[0]))
       memory = allocate(layout)
@@ -42,7 +48,8 @@ module Awsm::Bindgen
       "#{@types.memory("address")}(#{memory})"
     end
 
-    # Writes what is needed to receive values, and returns expressions for them.
+    # Emits statements to lift *types* from flattened core *values* and returns
+    # Crystal expressions for each value.
     def receive(types : Array(WIT::Type), values : Array(String)) : Array(String)
       values = values.dup
       types.map do |type|
@@ -56,7 +63,8 @@ module Awsm::Bindgen
       end
     end
 
-    # Like `#receive`, from memory that belongs to the component.
+    # Like `#receive`, reading *types* from component-owned linear memory at
+    # *address* and freeing that buffer afterward.
     def receive_from_memory(types : Array(WIT::Type), address : String) : Array(String)
       layout = @types.layouts.record(types)
       memory = variable
@@ -70,8 +78,8 @@ module Awsm::Bindgen
       values
     end
 
-    # Writes the allocation of memory for a result that a function returns there.
-    # Returns the address to pass, and the expression to read the result with.
+    # Allocates linear memory for a result of WIT *type* returned via out-pointer.
+    # Returns `{address_expression, load_expression}`.
     def result_in_memory(type : WIT::Type) : {String, String}
       memory = allocate(@types.layouts.layout(type))
       {"#{@types.memory("address")}(#{memory})", @types.load(type, memory)}

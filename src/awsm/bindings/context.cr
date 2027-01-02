@@ -2,9 +2,11 @@ module Awsm::Bindings
   # :nodoc:
   # Where values come from and go to.
   struct Context
+    # Returns the component store owning this context.
     getter store : Component::Store
     @instance : Component::Instance?
 
+    # Creates a new context bound to *store* and an optional *instance*.
     def initialize(@store : Component::Store, @instance : Component::Instance? = nil)
     end
 

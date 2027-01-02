@@ -40,38 +40,46 @@ require "signal"
 
 # :nodoc:
 module Crystal::System::Signal
+  # Callback invoked when a trapped signal is delivered.
   alias Handler = ::Signal ->
 
   # Nil stands for ignoring the signal.
   @@handlers = {} of ::Signal => Handler?
 
+  # Installs *handler* for *signal*.
   def self.trap(signal, handler) : Nil
     change(signal)
     @@handlers[signal] = handler
   end
 
+  # Returns the installed handler for *signal*, or nil if ignored or default.
   def self.trap_handler?(signal) : Handler?
     @@handlers[signal]?
   end
 
+  # Sets the handler for `Signal::CHLD`.
   def self.child_handler=(handler : Handler) : Handler
     @@handlers[::Signal::CHLD] = handler
   end
 
+  # Returns the handler for `Signal::CHLD`, if any.
   def self.child_handler : Handler?
     @@handlers[::Signal::CHLD]?
   end
 
+  # Restores default handling for *signal*.
   def self.reset(signal) : Nil
     change(signal)
     @@handlers.delete(signal)
   end
 
+  # Configures *signal* to be ignored.
   def self.ignore(signal) : Nil
     change(signal)
     @@handlers[signal] = nil
   end
 
+  # Validates that *signal* is neither `KILL` nor `STOP`, raising `EINVAL` otherwise.
   private def self.change(signal) : Nil
     raise RuntimeError.from_os_error("sigaction", Errno::EINVAL) if signal.kill? || signal.stop?
   end
@@ -85,6 +93,7 @@ module Crystal::System::Signal
     end
   end
 
+  # Executes *handler* for *signal*, exiting with status 1 on unhandled exceptions.
   private def self.run(handler : Handler, signal : ::Signal) : Nil
     handler.call(signal)
   rescue error
@@ -92,6 +101,7 @@ module Crystal::System::Signal
     LibC.exit(1)
   end
 
+  # Performs the default disposition for *signal* when no handler is registered.
   private def self.default(signal : ::Signal) : Nil
     case signal
     when .chld?, .cont?, .urg?, .winch?

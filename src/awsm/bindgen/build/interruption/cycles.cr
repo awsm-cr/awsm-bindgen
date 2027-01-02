@@ -3,8 +3,11 @@ module Awsm::Bindgen
     # :nodoc:
     # Finds the nodes of a graph that are part of a cycle.
     module Cycles
-      # `edges` has the nodes that each node leads to. This is Tarjan's algorithm,
-      # without recursion, as programs are large.
+      # Returns the set of node indices in *edges* that belong to at least one cycle.
+      #
+      # *edges* maps each node index to the nodes it leads to. Uses an iterative
+      # implementation of Tarjan's strongly connected components algorithm so large
+      # call graphs do not overflow the stack.
       def self.find(edges : Array(Array(UInt32))) : Set(UInt32)
         found = Set(UInt32).new
         order = Array.new(edges.size, 0)

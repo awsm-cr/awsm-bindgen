@@ -4,8 +4,18 @@ module Awsm::Bindings
   #
   # A handle returned by the component belongs to the host, which has to `#drop`
   # it or give it back to the component.
+  #
+  # ```
+  # resource = world.make_resource
+  # begin
+  #   resource.do_work
+  # ensure
+  #   resource.drop
+  # end
+  # ```
   abstract class GuestResource
     # :nodoc:
+    # Wraps an untyped component resource *handle* with its execution *context*.
     def initialize(@handle : Component::Resource, @context : Context)
     end
 

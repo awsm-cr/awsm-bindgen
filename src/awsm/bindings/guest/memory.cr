@@ -7,14 +7,17 @@ module Awsm::Bindings
   # converted. What the component passes on is only borrowed, and has to stay until the
   # call is over.
   module Memory
+    # Converts a Crystal *pointer* into a 32-bit WebAssembly linear memory address.
     def self.address(pointer : Pointer) : Int32
       pointer.address.to_u32!.to_i32!
     end
 
+    # Converts a 32-bit WebAssembly linear memory *address* into a `UInt8*` pointer.
     def self.pointer(address : Int32) : UInt8*
       Pointer(UInt8).new(address.to_u32!.to_u64)
     end
 
+    # Frees the allocation at *pointer* via `GC.free`.
     def self.free(pointer : UInt8*) : Nil
       GC.free(pointer.as(Void*))
     end
@@ -60,12 +63,14 @@ module Awsm::Bindings
       {numbers[0], numbers[1]}
     end
 
+    # Writes the linear memory address of *items* and its *size* as a two-`Int32` pair at *to*.
     private def self.write_pair(items : Pointer, size : Int32, to : UInt8*) : Nil
       numbers = to.as(Int32*)
       numbers[0] = address(items)
       numbers[1] = size
     end
 
+    # Copies a UTF-8 string of *size* bytes from *address* and frees the ABI buffer.
     def self.string(address : Int32, size : Int32) : String
       from = pointer(address)
       string = String.new(from, size)
@@ -73,6 +78,7 @@ module Awsm::Bindings
       string
     end
 
+    # Wraps *size* bytes at *address* allocated by the host into a `Bytes` slice.
     @[NoInline]
     def self.bytes(address : Int32, size : Int32) : Bytes
       # The host has allocated them.
@@ -106,20 +112,24 @@ module Awsm::Bindings
       Array(T).new(count) { |i| yield from + i * size }
     end
 
+    # Copies *count* inline bytes from *from* into a newly allocated `Bytes` slice.
     def self.read_fixed(from : UInt8*, count : Int32) : Bytes
       Bytes.new(count) { |i| from[i] }
     end
 
+    # Writes a fixed-length `Array(T)` of *count* elements of *size* bytes inline at *to*.
     def self.write_fixed(value : Array(T), to : UInt8*, count : Int32, size : Int32, & : T, UInt8* ->) : Nil forall T
       check_length(value, count)
       value.each_with_index { |item, i| yield item, to + i * size }
     end
 
+    # Writes a fixed-length `Bytes` slice of *count* bytes inline at *to*.
     def self.write_fixed(value : Bytes, to : UInt8*, count : Int32) : Nil
       check_length(value, count)
       value.copy_to(to, count)
     end
 
+    # Raises `ArgumentError` unless *value* has exactly *count* elements.
     private def self.check_length(value, count : Int32) : Nil
       raise ArgumentError.new("expected #{count} elements, got #{value.size}") unless value.size == count
     end
@@ -137,6 +147,7 @@ module Awsm::Bindings
       hash
     end
 
+    # Writes a `Hash(K, V)` into memory allocated from *call*, yielding each key-value pair and entry pointer.
     def self.write_map(value : Hash(K, V), to : UInt8*, size : Int32, call : Call, & : K, V, UInt8* ->) : Nil forall K, V
       items = call.allocate(value.size.to_i64 * size)
       count = 0
