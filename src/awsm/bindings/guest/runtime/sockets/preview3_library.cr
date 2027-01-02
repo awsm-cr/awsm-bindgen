@@ -5,6 +5,7 @@
 
 module Awsm::Bindings::Runtime::Sockets::Preview3
   # :nodoc:
+  # Low-level WASI 0.3 `wasi:sockets/types` TCP socket imports.
   @[Link(wasm_import_module: "wasi:sockets/types@0.3.0")]
   lib LibTCP
     fun create = "wasi:sockets/types@0.3.0![static]tcp-socket.create"(family : Int32, result : UInt8*)
@@ -40,6 +41,7 @@ module Awsm::Bindings::Runtime::Sockets::Preview3
   end
 
   # :nodoc:
+  # Low-level WASI 0.3 `wasi:sockets/types` UDP socket imports.
   @[Link(wasm_import_module: "wasi:sockets/types@0.3.0")]
   lib LibUDP
     fun create = "wasi:sockets/types@0.3.0![static]udp-socket.create"(family : Int32, result : UInt8*)
@@ -58,6 +60,7 @@ module Awsm::Bindings::Runtime::Sockets::Preview3
   end
 
   # :nodoc:
+  # Low-level WASI 0.3 `wasi:sockets/ip-name-lookup` imports.
   @[Link(wasm_import_module: "wasi:sockets/ip-name-lookup@0.3.0")]
   lib Lookup
     fun resolve = "wasi:sockets/ip-name-lookup@0.3.0![async-lower]resolve-addresses"(name : UInt8*, size : Int32, result : UInt8*) : Int32

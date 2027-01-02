@@ -21,16 +21,28 @@ module Awsm::Bindgen
     # The new function gets the variables that the loop reads, and returns those that it
     # changes, as far as they are needed afterwards, after the number of the way out.
     class Outliner
+      # Shorthand for `AST::Instruction`.
       private alias Instruction = AST::Instruction
+
+      # Shorthand for `AST::Expression`.
       private alias Expression = AST::Expression
+
+      # Shorthand for `AST::Opcode`.
       private alias Op = AST::Opcode
+
+      # Shorthand for `Awsm::Types::ValueType`.
       private alias Type = ::Awsm::Types::ValueType
 
       # What the loop is made of: the variables that it uses, and the labels outside
       # that it branches to, by their depth where the loop is.
       private class Uses
+        # Local indices read inside the loop.
         getter read = Set(UInt32).new
+
+        # Local indices written inside the loop.
         getter written = Set(UInt32).new
+
+        # Outer branch target depths exited to by the loop, in discovery order.
         getter labels = [] of UInt32
 
         # Whether it does something that a function of its own could not do.
@@ -65,6 +77,8 @@ module Awsm::Bindgen
         outline(@body)
       end
 
+      # Recursively walks *body*, replacing worthwhile non-interruptible loops with
+      # calls to newly outlined helper functions.
       private def outline(body : Expression) : Expression
         output = Expression.new(body.size)
         body.each do |instruction|
@@ -83,6 +97,7 @@ module Awsm::Bindgen
         output
       end
 
+      # Returns `true` if *instruction* is a WebAssembly `loop` block.
       private def loop?(instruction : Instruction) : Bool
         instruction.is_a?(AST::BlockInstruction) && instruction.opcode.loop?
       end
@@ -94,6 +109,7 @@ module Awsm::Bindgen
         @long && @around.none? { |outer| loop?(outer) } || instruction.is_a?(AST::BlockInstruction) && nested?(instruction.body)
       end
 
+      # Returns `true` if *body* contains at least one nested `loop` instruction.
       private def nested?(body : Expression) : Bool
         body.any? do |instruction|
           case instruction
@@ -157,6 +173,7 @@ module Awsm::Bindgen
         end
       end
 
+      # Records *label* in *uses* if it targets a block outside the loop at *depth*.
       private def find_label(label : UInt32, depth : Int32, uses : Uses) : Nil
         return if label < depth
         outside = label - depth
@@ -222,6 +239,8 @@ module Awsm::Bindgen
         end
       end
 
+      # Maps original *local* to its index in the outlined function, allocating a new
+      # local in *locals* if it has not been mapped yet.
       private def rename(local : UInt32, renamed : Hash(UInt32, UInt32), locals : Array(Type)) : UInt32
         renamed[local] ||= begin
           locals << @locals[local]
@@ -229,6 +248,9 @@ module Awsm::Bindgen
         end
       end
 
+      # Clones *body* for an outlined loop function, remapping local indices through
+      # *renamed* and redirecting branches past *depth* to the synthetic exit blocks
+      # corresponding to *labels*.
       private def rename(body : Expression, depth : Int32, renamed : Hash(UInt32, UInt32), locals : Array(Type), labels : Array(UInt32)) : Expression
         relocate = ->(label : UInt32) { label < depth ? label : (depth + labels.index!(label - depth)).to_u32 }
         body.map do |instruction|
@@ -250,6 +272,7 @@ module Awsm::Bindgen
         end
       end
 
+      # Builds a `local.get` instruction for *local*.
       private def get(local : UInt32) : Instruction
         AST::VarInstruction.new(Op::LocalGet, local)
       end

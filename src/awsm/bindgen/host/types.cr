@@ -2,29 +2,34 @@ module Awsm::Bindgen
   # :nodoc:
   # Types as a host uses them, with conversions from and to values of the runtime.
   class HostTypes < Types
+    # Shorthand for `Component::AST::Primitive`.
     private alias Primitive = Component::AST::Primitive
 
-    # `context` is an expression for the `Bindings::Context` at the place.
+    # Creates a host type resolver for *plan*, *unit*, and *scope*.
+    # *context* is an expression for the `Bindings::Context` at the call site.
     def initialize(plan : Plan, unit : Unit, scope : Scope, @context : String = "context")
       super(plan, unit, scope)
     end
 
-    # The same place, for types that are written in another unit.
+    # Returns a `HostTypes` in the same scope and context for types defined in
+    # another *unit*.
     private def within(unit : Unit) : HostTypes
       unit == @unit ? self : HostTypes.new(@plan, unit, @scope, @context)
     end
 
-    # A name from the component runtime.
+    # Returns a fully-qualified reference to *name* under `Awsm::Component`.
     def runtime(name : String) : String
       external("Awsm::Component::#{name}")
     end
 
+    # Returns the Crystal type name used for WIT `error-context` values on the
+    # host (`Awsm::Component::ErrorContext`).
     def error_context : String
       runtime("ErrorContext")
     end
 
-    # Converts the runtime's value to the Crystal type. `depth` makes variables of
-    # nested blocks differ.
+    # Converts runtime *value* of WIT *type* into its Crystal representation.
+    # *depth* disambiguates block variables in nested conversions.
     def lift(type : WIT::Type, value : String, depth : Int32 = 1) : String
       @plan.count_type
       item = "_v#{depth}"
@@ -53,10 +58,13 @@ module Awsm::Bindgen
       end
     end
 
+    # Emits a `Bindings::Ok` or `Bindings::Err` wrapper expression named *name*
+    # lifting *value* of optional *type* at nesting *depth*.
     private def lift_case(name : String, type : WIT::Type?, value : String, depth : Int32) : String
       "#{bindings(name)}(#{crystal(type)}).new(#{type ? lift(type, value, depth + 1) : "nil"})"
     end
 
+    # Lifts a named *type* from runtime *value* at nesting *depth*.
     private def lift_named(type : WIT::TypeDef, value : String, depth : Int32) : String
       original, unit = @plan.original(type, @unit)
       definition = original.definition
@@ -65,13 +73,16 @@ module Awsm::Bindgen
       "#{name(type)}.lift(#{value}, #{@context})"
     end
 
+    # Lifts a resource handle *value* for *resource* using host *method*
+    # (`"take"` or `"get"`), or wraps it as a guest resource or external handle.
     private def lift_handle(resource : WIT::TypeDef, value : String, method : String) : String
       return "#{value}.as(#{runtime("Resource")})" if external?(resource)
       return "#{name(resource)}::TYPE.#{method}(#{value})" unless exported?(resource)
       "#{name(resource)}.new(#{value}.as(#{runtime("Resource")}), #{@context})"
     end
 
-    # Converts an expression of the Crystal type to the runtime's value.
+    # Converts a Crystal expression *value* of WIT *type* to a runtime value.
+    # *depth* disambiguates block variables in nested conversions.
     def lower(type : WIT::Type, value : String, depth : Int32 = 1) : String
       @plan.count_type
       item = "_v#{depth}"
@@ -102,7 +113,8 @@ module Awsm::Bindgen
       end
     end
 
-    # Reads the Crystal type from a `DirectValue`.
+    # Reads a Crystal value of WIT *type* from a `DirectValue` expression
+    # *value*. *depth* disambiguates block variables in nested reads.
     def read(type : WIT::Type, value : String, depth : Int32 = 1) : String
       @plan.count_type
       item = "_v#{depth}"
@@ -129,11 +141,14 @@ module Awsm::Bindgen
       end
     end
 
+    # Emits a `Bindings::Ok` or `Bindings::Err` wrapper expression named *name*
+    # reading *value* of optional *type* at nesting *depth*.
     private def read_case(name : String, type : WIT::Type?, value : String, depth : Int32) : String
       "#{bindings(name)}(#{crystal(type)}).new(#{type ? read(type, "#{value}.payload", depth + 1) : "nil"})"
     end
 
-    # Writes an expression of the Crystal type to a `DirectValue`.
+    # Writes a Crystal expression *value* of WIT *type* into a `DirectValue`
+    # *target*. *depth* disambiguates block variables in nested writes.
     def write(type : WIT::Type, value : String, target : String, depth : Int32 = 1) : String
       @plan.count_type
       item, place = "_v#{depth}", "_t#{depth}"
@@ -164,16 +179,18 @@ module Awsm::Bindgen
       end
     end
 
+    # Resolves the underlying definition and owning unit for *type*.
     private def direct_definition(type : WIT::TypeDef) : {WIT::Definition, Unit}
       original, unit = @plan.original(type, @unit)
       {original.definition, unit}
     end
 
-    # An array of values of the runtime.
+    # Formats *items* as a typed `Array(Awsm::Component::Value)` literal.
     def values(items : Array(String)) : String
       "[#{items.join(", ")}] of #{runtime("Value")}"
     end
 
+    # Lowers a named *type* from Crystal expression *value* at nesting *depth*.
     private def lower_named(type : WIT::TypeDef, value : String, depth : Int32) : String
       original, unit = @plan.original(type, @unit)
       definition = original.definition
@@ -181,11 +198,15 @@ module Awsm::Bindgen
       "#{name(type)}.lower(#{value}, #{@context})"
     end
 
+    # Lowers a resource handle *value* for *resource* using host *method*
+    # (`"own"` or `"borrow"`), or extracts the handle from a guest/external
+    # resource.
     private def lower_handle(resource : WIT::TypeDef, value : String, method : String) : String
       return method == "borrow" ? "#{value}.borrow" : value if external?(resource)
       exported?(resource) ? "#{value}.handle" : "#{name(resource)}::TYPE.#{method}(#{value})"
     end
 
+    # Returns a qualified reference to `Bindings::Codec.*method*`.
     private def codec(method : String) : String
       bindings("Codec.#{method}")
     end

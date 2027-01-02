@@ -16,6 +16,7 @@ module Awsm::Bindgen
     # the neighbors of everything that is in use. This is a guess: if it was no address,
     # looking there does no harm.
     class Origins
+      # Shorthand for `AST::Opcode`.
       private alias Op = AST::Opcode
 
       # The distance from the address after an object.
@@ -27,6 +28,7 @@ module Awsm::Bindgen
       # What is known about an operand: the distances, the variables whose distances
       # are right for it, too, and its value if that is constant.
       private record Value, distances = Set(Int32).new, locals = Set(UInt32).new, constant : Int32? = nil do
+        # Merges the candidate distances and source locals of `self` and *other*.
         def +(other : Value) : Value
           Value.new(distances | other.distances, locals | other.locals)
         end
@@ -70,6 +72,8 @@ module Awsm::Bindgen
         end
       end
 
+      # Abstractly interprets *body* to track operand origins and record stack
+      # snapshots at each instruction in `@places`.
       private def visit(body : AST::Expression) : Nil
         stack = [] of Value
         body.each do |instruction|
@@ -108,6 +112,7 @@ module Awsm::Bindgen
         (height - stack.size).times { stack << Value.new }
       end
 
+      # Updates *stack* and `@locals` for a local-variable *instruction*.
       private def visit(instruction : AST::VarInstruction, stack : Array(Value)) : Nil
         case instruction.opcode
         when .local_get?
@@ -119,6 +124,8 @@ module Awsm::Bindgen
         end
       end
 
+      # Updates *stack* and `@ends` for arithmetic and `select` *opcode*s that may
+      # derive offset pointers from object addresses.
       private def visit(opcode : Op, stack : Array(Value)) : Nil
         case opcode
         when .i32_add?
@@ -145,6 +152,7 @@ module Awsm::Bindgen
         end
       end
 
+      # Records base-pointer locals used by a memory load or store *opcode* on *stack*.
       private def access(opcode : Op, stack : Array(Value)) : Nil
         value = pop(stack)
         stores = opcode.to_s.includes?("Store")
@@ -153,10 +161,13 @@ module Awsm::Bindgen
         stack << Value.new unless stores
       end
 
+      # Pops and returns the top `Value` from *stack*, or an empty `Value` if empty.
       private def pop(stack : Array(Value)) : Value
         stack.pop? || Value.new
       end
 
+      # Marks argument locals passed to a call of signature *type* (plus *more*
+      # extra operands such as an indirect call selector) as potential addresses.
       private def call(type : ::Awsm::Types::FuncType, more : Int32, stack : Array(Value)) : Nil
         (type.params.size + more).times { @addresses.concat(pop(stack).locals) }
         type.results.size.times { stack << Value.new }

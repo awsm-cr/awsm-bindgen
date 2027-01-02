@@ -22,6 +22,7 @@ module Awsm::Bindings::Runtime::Sockets
     # An `error-code` of `wasi:sockets/ip-name-lookup`.
     private NAME_ERRORS = [Errno::EACCES.value.to_i32, Errno::EINVAL.value.to_i32, LibC::EAI_NONAME, LibC::EAI_AGAIN, LibC::EAI_FAIL]
 
+    # Allocates a GC-managed `MEMORY`-byte buffer for async host parameter/result exchange.
     def self.memory : UInt8*
       GC.malloc(MEMORY).as(UInt8*)
     end
@@ -76,6 +77,7 @@ module Awsm::Bindings::Runtime::Sockets
       @reading = Signal.new
       @writing = Signal.new
 
+      # Initializes a WASI 0.3 socket wrapper with handle *socket* and IPv6 flag *v6*.
       def initialize(@socket : Int32, @v6 : Bool)
       end
 
@@ -89,6 +91,7 @@ module Awsm::Bindings::Runtime::Sockets
       # Whether the host still does something with it that nobody waits for. It cannot be closed then.
       @abandoned = false
 
+      # Awaits an async WASI 0.3 subtask, marking the socket abandoned on `WouldBlockError`.
       private def finish(status : Int32, signal : Signal, timeout : Time::Span?, *memory : UInt8*) : Bool
         Preview3.finish(status, signal, timeout, *memory)
       rescue error : WouldBlockError
@@ -96,6 +99,7 @@ module Awsm::Bindings::Runtime::Sockets
         raise error
       end
 
+      # Executes a synchronous WASI 0.3 call yielding a result buffer and returns its `Errno`.
       private def complete(alignment : Int32 = 4, & : UInt8* ->) : Errno
         result = uninitialized UInt64[8]
         bytes = result.to_unsafe.as(UInt8*)
@@ -103,6 +107,7 @@ module Awsm::Bindings::Runtime::Sockets
         Preview3.error(bytes, alignment)
       end
 
+      # Executes a WASI 0.3 call returning an `ip-socket-address` or `Errno`.
       private def address(& : UInt8* ->) : Address | Errno
         result = uninitialized UInt64[8]
         bytes = result.to_unsafe.as(UInt8*)
@@ -125,6 +130,7 @@ module Awsm::Bindings::Runtime::Sockets
     end
 
     # :nodoc:
+    # WASI 0.3 asynchronous TCP socket implementation backed by `wasi:sockets/types@0.3.0`.
     class TCP
       include Common
 
@@ -140,6 +146,7 @@ module Awsm::Bindings::Runtime::Sockets
       @input_closed = false
       @output_closed = false
 
+      # Creates a new WASI 0.3 TCP socket for IPv6 (*v6* true) or IPv4.
       def self.create(v6 : Bool) : self | Errno
         result = Preview3.memory
         LibTCP.create(v6 ? 1 : 0, result)
@@ -147,12 +154,14 @@ module Awsm::Bindings::Runtime::Sockets
         error.none? ? new(result.as(Int32*)[1], v6) : error
       end
 
+      # Binds the TCP socket to *address*.
       def bind(address : Address) : Errno
         error = complete { |result| LibTCP.bind(@socket, *address.flat, result) }
         @bound = error.none?
         error
       end
 
+      # Starts listening for incoming TCP connections with hint *backlog*.
       def listen(backlog : Int32) : Errno
         unless @bound
           error = bind(Address.any(@v6))
@@ -180,9 +189,13 @@ module Awsm::Bindings::Runtime::Sockets
         {count == 0 && reason == CANCELLED ? nil : count, reason == DROPPED}
       end
 
-      private DROPPED   = 1
+      # Stream/future completion reason indicating the peer dropped its end.
+      private DROPPED = 1
+
+      # Stream/future completion reason indicating the operation was cancelled.
       private CANCELLED = 2
 
+      # Accepts an incoming TCP connection from the listen stream, waiting up to *timeout*.
       def accept(timeout : Time::Span?) : self | Errno | Nil
         return Errno::EINVAL if @connections == 0
         accepted = Preview3.memory
@@ -196,10 +209,12 @@ module Awsm::Bindings::Runtime::Sockets
         Errno::ECANCELED
       end
 
+      # Marks this TCP socket as bound and connected.
       protected def connected : Nil
         @bound = @connected = true
       end
 
+      # Asynchronously connects the TCP socket to *address*, waiting up to *timeout*.
       def connect(address : Address, timeout : Time::Span?) : Errno?
         memory = Preview3.memory
         memory.as(Int32*).value = @socket
@@ -220,6 +235,7 @@ module Awsm::Bindings::Runtime::Sockets
         count.nil? ? Errno::NONE : Preview3.error(result)
       end
 
+      # Reads bytes from the TCP receive stream into *slice*, waiting up to *timeout*.
       def read(slice : Bytes, timeout : Time::Span?) : Int32 | Errno | Nil
         return Errno::ENOTCONN unless @connected
         return 0 if @input_closed || @interrupted
@@ -241,6 +257,7 @@ module Awsm::Bindings::Runtime::Sockets
         end
       end
 
+      # Drops the TCP receive stream and its trailing result future.
       private def drop_input : Nil
         @input_closed = true
         return if @input == 0
@@ -249,6 +266,7 @@ module Awsm::Bindings::Runtime::Sockets
         @input = 0
       end
 
+      # Writes bytes from *slice* to the TCP send stream, waiting up to *timeout*.
       def write(slice : Bytes, timeout : Time::Span?) : Int32 | Errno | Nil
         return Errno::ENOTCONN unless @connected
         return Errno::EPIPE if @output_closed
@@ -271,6 +289,7 @@ module Awsm::Bindings::Runtime::Sockets
         Errno::ECANCELED
       end
 
+      # Drops the TCP send stream and its trailing result future.
       private def drop_output : Nil
         @output_closed = true
         return if @output == 0
@@ -279,6 +298,7 @@ module Awsm::Bindings::Runtime::Sockets
         @output = 0
       end
 
+      # Marks the read half closed and wakes any fiber waiting to read.
       def close_read : Errno
         return Errno::ENOTCONN unless @connected
         # Another fiber may be reading.
@@ -287,6 +307,7 @@ module Awsm::Bindings::Runtime::Sockets
         Errno::NONE
       end
 
+      # Closes the write half by dropping the send stream.
       def close_write : Errno
         return Errno::ENOTCONN unless @connected
         if @output == 0 && !@output_closed
@@ -299,14 +320,17 @@ module Awsm::Bindings::Runtime::Sockets
         Errno::NONE
       end
 
+      # Returns the local bound `Address` of the TCP socket.
       def local_address : Address | Errno
         address { |result| LibTCP.local_address(@socket, result) }
       end
 
+      # Returns the remote peer `Address` of the TCP socket.
       def remote_address : Address | Errno
         address { |result| LibTCP.remote_address(@socket, result) }
       end
 
+      # Queries the TCP socket *option*.
       def option(option : Option) : UInt64 | Errno
         case option
         in .keep_alive?           then number(UInt8) { |result| LibTCP.keep_alive_enabled(@socket, result) }
@@ -318,6 +342,7 @@ module Awsm::Bindings::Runtime::Sockets
         end
       end
 
+      # Sets the TCP socket *option* to *value*.
       def set_option(option : Option, value : UInt64) : Errno
         number = value.to_i64!
         complete do |result|
@@ -343,11 +368,13 @@ module Awsm::Bindings::Runtime::Sockets
     end
 
     # :nodoc:
+    # WASI 0.3 asynchronous UDP socket implementation backed by `wasi:sockets/types@0.3.0`.
     class UDP
       include Common
 
       @connected = false
 
+      # Creates a new WASI 0.3 UDP socket for IPv6 (*v6* true) or IPv4.
       def self.create(v6 : Bool) : self | Errno
         result = Preview3.memory
         LibUDP.create(v6 ? 1 : 0, result)
@@ -355,18 +382,21 @@ module Awsm::Bindings::Runtime::Sockets
         error.none? ? new(result.as(Int32*)[1], v6) : error
       end
 
+      # Binds the UDP socket to *address*.
       def bind(address : Address) : Errno
         error = complete { |result| LibUDP.bind(@socket, *address.flat, result) }
         @bound = error.none?
         error
       end
 
+      # Connects the UDP socket to default peer *address*.
       def connect(address : Address, timeout : Time::Span?) : Errno?
         error = complete { |result| LibUDP.connect(@socket, *address.flat, result) }
         @bound = @connected = true if error.none?
         error
       end
 
+      # Asynchronously receives a UDP datagram into *slice*, waiting up to *timeout*.
       def receive(slice : Bytes, timeout : Time::Span?) : {Int32, Address} | Errno | Nil
         unless @bound
           error = bind(Address.any(@v6))
@@ -387,6 +417,7 @@ module Awsm::Bindings::Runtime::Sockets
         {count, Address.load(result + 12)}
       end
 
+      # Asynchronously sends a UDP datagram containing *slice* to *address* (or the connected peer), waiting up to *timeout*.
       def send(slice : Bytes, address : Address?, timeout : Time::Span?) : Int32 | Errno | Nil
         return Errno::EDESTADDRREQ unless address || @connected
         return Errno::ECANCELED if @interrupted
@@ -405,14 +436,17 @@ module Awsm::Bindings::Runtime::Sockets
         error.none? ? slice.size : error
       end
 
+      # Returns the local bound `Address` of the UDP socket.
       def local_address : Address | Errno
         address { |result| LibUDP.local_address(@socket, result) }
       end
 
+      # Returns the connected peer `Address` of the UDP socket.
       def remote_address : Address | Errno
         address { |result| LibUDP.remote_address(@socket, result) }
       end
 
+      # Queries the UDP socket *option*.
       def option(option : Option) : UInt64 | Errno
         case option
         when .receive_buffer_size? then number(UInt64) { |result| LibUDP.receive_buffer_size(@socket, result) }
@@ -421,6 +455,7 @@ module Awsm::Bindings::Runtime::Sockets
         end
       end
 
+      # Sets the UDP socket *option* to *value*.
       def set_option(option : Option, value : UInt64) : Errno
         case option
         when .receive_buffer_size? then complete { |result| LibUDP.set_receive_buffer_size(@socket, value.to_i64!, result) }
@@ -429,6 +464,7 @@ module Awsm::Bindings::Runtime::Sockets
         end
       end
 
+      # Drops the UDP socket handle unless it was abandoned by an interrupted operation.
       def close : Nil
         return if @abandoned
         LibUDP.drop(@socket)

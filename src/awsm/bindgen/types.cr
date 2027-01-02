@@ -2,10 +2,11 @@ module Awsm::Bindgen
   # :nodoc:
   # Writes types as Crystal expressions.
   abstract class Types
+    # Shorthand for `Component::AST::Primitive`.
     private alias Primitive = Component::AST::Primitive
 
-    # `unit` gives names in WIT their meaning, and `scope` is where the expressions
-    # are written.
+    # Creates a type formatter for *plan*. *unit* gives names in WIT their meaning,
+    # and *scope* is where the Crystal type expressions are written.
     def initialize(@plan : Plan, @unit : Unit, @scope : Scope)
     end
 
@@ -14,6 +15,8 @@ module Awsm::Bindgen
       @scope.external(path)
     end
 
+    # Returns a reference to *name* under `Awsm::Bindings`, prefixed with `::` if
+    # shadowed in the current scope.
     def bindings(name : String) : String
       external("Awsm::Bindings::#{name}")
     end
@@ -45,6 +48,7 @@ module Awsm::Bindgen
       end
     end
 
+    # Returns the Crystal type name for the WIT primitive *type*.
     private def primitive(type : Primitive) : String
       case type
       in .bool?          then external("Bool")
@@ -64,6 +68,8 @@ module Awsm::Bindgen
       end
     end
 
+    # Returns the Crystal type expression for `option<payload>`, wrapping nested
+    # options in `Awsm::Bindings::Some` to distinguish `some(none)` from `none`.
     private def optional(payload : WIT::Type) : String
       return "#{bindings("Some")}(#{crystal(payload)})?" if nilable?(payload)
       type = crystal(payload)
@@ -81,6 +87,7 @@ module Awsm::Bindgen
       structure(type).is_a?(WIT::OptionType)
     end
 
+    # Returns `true` if *type* is a `list<u8>`, which maps to Crystal `Bytes`.
     private def bytes?(type : WIT::ListType) : Bool
       structure(type.element) == Primitive::U8
     end

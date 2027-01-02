@@ -2,6 +2,8 @@ module Awsm::Bindgen
   # :nodoc:
   # Writes the types of a unit. What converts their values depends on the side.
   abstract class Definitions
+    # Creates a type definition writer for *unit* using *plan* and emitting Crystal
+    # code into *output*.
     def initialize(@plan : Plan, @unit : Unit, @output : Output)
     end
 
@@ -21,30 +23,35 @@ module Awsm::Bindgen
       end
     end
 
+    # Returns a `Types` formatter for writing type expressions inside *scope*.
     protected abstract def types(scope : Scope) : Types
 
-    # Writes the methods that convert a record. Fields come with their names in
-    # Crystal.
+    # Writes the methods that convert a record in *scope*. *fields* pairs each
+    # allocated Crystal getter name with its `WIT::Field`.
     protected abstract def convert_record(scope : Scope, fields : Array({String, WIT::Field})) : Nil
 
-    # Writes the methods that convert a variant.
+    # Writes the methods that convert a variant in *scope*, given its case scopes
+    # and `WIT::Case` definitions in *cases*.
     protected abstract def convert_variant(scope : Scope, cases : Array({Scope, WIT::Case})) : Nil
 
-    # Writes the methods that convert an enum or flags.
+    # Writes the methods that convert an enum or flags *type* in *scope* with
+    # *count* members.
     protected abstract def convert_labels(scope : Scope, type : WIT::TypeDef, count : Int32) : Nil
 
-    # Writes constants that a record, enum or flags need, if any.
+    # Writes constants that a record, enum, or flags *type* needs in *scope*, if any.
     protected abstract def write_names(scope : Scope, type : WIT::TypeDef) : Nil
 
-    # What is reserved in variants besides methods of all objects.
+    # Returns method names reserved in variants besides standard object methods.
     protected abstract def variant_methods : Array(String)
 
+    # Writes a Crystal `alias` for *type* pointing to *definition*.
     private def write_alias(type, definition : WIT::Type) : Nil
       @output.docs(type.metadata)
       @output.line("alias #{@unit.scope(type).name} = #{types(@unit.scope).crystal(definition)}")
       @output.gap
     end
 
+    # Writes a Crystal `struct` for *type* with getters and an initializer for *record*.
     private def write_record(type, record : WIT::RecordType) : Nil
       scope = @unit.scope(type)
       types = types(scope)
@@ -83,6 +90,7 @@ module Awsm::Bindgen
       end
     end
 
+    # Writes the nested case struct for *item* inside *scope*.
     private def write_case(scope : Scope, item : WIT::Case) : Nil
       @output.docs(item.docs)
       @output.definition("struct #{scope.name}") do
@@ -107,14 +115,18 @@ module Awsm::Bindgen
       end
     end
 
+    # Writes a Crystal `enum` for *type* from its WIT enum *labels*.
     private def write_enum(type, labels : Array(WIT::Label)) : Nil
       write_labels(type, labels) { "" }
     end
 
+    # Writes a `@[Flags]` Crystal `enum` for *type* from its WIT flags *labels*.
     private def write_flags(type, labels : Array(WIT::Label)) : Nil
       write_labels(type, labels) { |index| (1_u32 << index).to_s }
     end
 
+    # Writes a Crystal `enum` for *type* using *labels*, yielding each member's
+    # zero-based index to compute its explicit value (or `""` for implicit values).
     private def write_labels(type, labels : Array(WIT::Label), & : Int32 -> String) : Nil
       scope = @unit.scope(type)
       types = types(scope)

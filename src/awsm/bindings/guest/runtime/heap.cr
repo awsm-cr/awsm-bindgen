@@ -17,7 +17,9 @@ module Awsm::Bindings::Runtime
   # are no lists of free objects: allocating takes one bit after the other.
   module Heap
     # The size of a small block, and of what larger ones are a multiple of.
-    UNIT      = 1_u32 << UNIT_BITS
+    UNIT = 1_u32 << UNIT_BITS
+
+    # Log2 of `UNIT` (16 KiB blocks).
     UNIT_BITS = 14
 
     # The sizes of objects in small blocks. All are multiples of 16.
@@ -32,8 +34,10 @@ module Awsm::Bindings::Runtime
     # What WebAssembly allocates memory in.
     private PAGE_BITS = 16
 
-    # How much to get at once at least and at most, in pages.
-    private MIN_GROWTH =   4_u32
+    # Minimum number of WebAssembly pages to request when growing memory.
+    private MIN_GROWTH = 4_u32
+
+    # Maximum number of WebAssembly pages to request in a single heuristic growth step.
     private MAX_GROWTH = 256_u32
 
     # Collecting garbage is worth it after this many bytes. With `-Dgc_stress`, it is
@@ -45,16 +49,21 @@ module Awsm::Bindings::Runtime
                               4194304_u32
                             {% end %}
 
+    # Metadata describing a contiguous range of heap units and its mark bitmap.
     struct Block
-      # The address, and how many units there are.
+      # Starting linear memory address of this block.
       property start : UInt32
+
+      # Number of `UNIT`-sized segments spanned by this block.
       property units : UInt32
 
       # The size of an object, or 0 for memory that is not in use.
       property size : UInt32
 
-      # How many objects fit in, and 2³² divided by their size, or 0 if there is only one.
+      # Number of objects that fit in this block.
       property count : UInt32
+
+      # Reciprocal multiplier (ceil(2³² / size)) for fast index division, or 0 for single-object blocks.
       property inverse : UInt32
 
       # Whether objects have no references.
@@ -66,11 +75,13 @@ module Awsm::Bindings::Runtime
       # The part of `bits` to allocate from next.
       property position : UInt32
 
+      # Pointer to the next block in a free list or cache list.
       property next : Block*
 
       # Which objects are in use.
       @bits : StaticArray(UInt64, 16)
 
+      # Initializes a free block descriptor starting at *start* spanning *units* units.
       def initialize(@start, @units, @fresh)
         @size = @count = @inverse = @position = 0_u32
         @atomic = false
@@ -78,14 +89,17 @@ module Awsm::Bindings::Runtime
         @bits = StaticArray(UInt64, 16).new(0_u64)
       end
 
+      # Returns a pointer to the 1024-bit mark bitmap for this block.
       def bits : UInt64*
         pointerof(@bits).as(UInt64*)
       end
 
+      # Returns the total byte size of this block.
       def bytes : UInt32
         @units << UNIT_BITS
       end
 
+      # Configures this block to hold *count* objects of *size* bytes with the given *atomic* flag.
       def prepare(@size : UInt32, @count : UInt32, @atomic : Bool) : Nil
         @inverse = @count == 1 ? 0_u32 : UInt32::MAX.unsafe_div(size) &+ 1
         @next = Pointer(Block).null
@@ -116,18 +130,28 @@ module Awsm::Bindings::Runtime
 
     # Where objects of some size come from.
     struct Cache
+      # Object size class served by this cache.
       property size : UInt32
+
+      # Whether objects in this cache are pointer-free (atomic).
       property? atomic : Bool
 
-      # Free objects, and where the first of these 64 is.
+      # Bitmask of currently free slots in the active 64-object window.
       property free : UInt64
+
+      # Linear memory address of the first slot in the active 64-object window.
       property base : UInt32
+
+      # Whether the active block's memory is guaranteed to be zeroed.
       property? fresh : Bool
 
-      # The block with them, and those to continue with.
+      # Active block currently supplying objects to this cache.
       property block : Block*
+
+      # Linked list of partially free blocks waiting to be scanned by this cache.
       property blocks : Block*
 
+      # Initializes an empty size-class cache for *size* and *atomic*.
       def initialize(@size, @atomic)
         @free = 0_u64
         @base = 0_u32
@@ -154,15 +178,21 @@ module Awsm::Bindings::Runtime
     @@allocated = 0_u32
     @@threshold = 0_u32
 
-    # For statistics.
+    # Total heap size in bytes obtained from WebAssembly linear memory.
     class_getter size = 0_u64
+
+    # Cumulative bytes allocated across the lifetime of the heap.
     class_getter total = 0_u64
+
+    # Bytes of live objects surviving the most recent collection.
     class_getter live = 0_u32
 
+    # Returns bytes allocated since the last garbage collection.
     def self.allocated : UInt32
       @@allocated
     end
 
+    # Initializes size-class lookup tables, caches, and the initial collection threshold.
     def self.init : Nil
       @@threshold = MIN_THRESHOLD
       @@first = UInt32::MAX
@@ -177,6 +207,7 @@ module Awsm::Bindings::Runtime
       {% end %}
     end
 
+    # Returns the `Cache*` corresponding to *size* and *atomic*.
     @[AlwaysInline]
     private def self.cache(size : UInt32, atomic : Bool) : Cache*
       number = if size <= TABLE_SIZE
@@ -187,6 +218,7 @@ module Awsm::Bindings::Runtime
       @@caches.to_unsafe + (number &* 2 &+ (atomic ? 1 : 0))
     end
 
+    # Finds the size-class index for small objects larger than `TABLE_SIZE`.
     private def self.larger_class(size : UInt32) : Int32
       number = 20
       while @@caches.to_unsafe[number &* 2].size < size
@@ -212,6 +244,7 @@ module Awsm::Bindings::Runtime
       object
     end
 
+    # Zeroes *size* bytes at *address*, unrolling small 16-byte-aligned objects.
     @[AlwaysInline]
     private def self.clear(address : UInt32, size : UInt32) : Nil
       object = Pointer(UInt64).new(address.to_u64!)
@@ -257,6 +290,7 @@ module Awsm::Bindings::Runtime
       end
     end
 
+    # Allocates a dedicated multi-unit block for an object larger than `SMALL`.
     @[NoInline]
     private def self.allocate_large(size : UInt32, atomic : Bool) : Void*
       return Pointer(Void).null if size > UInt32::MAX - UNIT
@@ -270,6 +304,7 @@ module Awsm::Bindings::Runtime
       object.as(Void*)
     end
 
+    # Accounts for *bytes* allocated and flags a GC safepoint if the threshold is reached.
     private def self.count(bytes : UInt32) : Nil
       @@allocated = @@allocated > UInt32::MAX &- bytes ? UInt32::MAX : @@allocated &+ bytes
       @@total &+= bytes
@@ -289,6 +324,7 @@ module Awsm::Bindings::Runtime
       block
     end
 
+    # Finds and splits a free block of at least *units* units, or returns null.
     private def self.find(units : UInt32) : Block*
       link = pointerof(@@free)
       until (block = link.value).null?
@@ -534,6 +570,7 @@ module Awsm::Bindings::Runtime
       cache.value.blocks = block
     end
 
+    # Counts the number of marked (live) objects in *block*.
     private def self.used(block : Block*) : UInt32
       used = 0_u32
       i = 0

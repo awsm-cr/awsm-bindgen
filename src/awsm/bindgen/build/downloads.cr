@@ -3,7 +3,8 @@ require "file_utils"
 require "http/client"
 
 module Awsm::Bindgen
-  # Raised when a component cannot be built.
+  # Raised when a WebAssembly component cannot be built, such as on compiler,
+  # linker, download, or module validation failure.
   class BuildError < Exception
   end
 
@@ -11,12 +12,15 @@ module Awsm::Bindgen
   # Releases of other projects, which are downloaded when they are needed for the first
   # time. Their hashes are known, so that they cannot be anything else.
   class Downloads
+    # A downloadable release archive or binary identified by *name*, *url*, and
+    # expected SHA-256 hex *digest*.
     record Release, name : String, url : String, digest : String
 
     # More than any of these files has.
     private MAX_SIZE = 1_i64 << 30
 
-    # `directory` is where they are kept, and `log` is told what is downloaded.
+    # Creates a download cache stored in *directory*, logging download activity to
+    # *log*.
     def initialize(@directory : String, @log : IO)
     end
 
@@ -28,16 +32,18 @@ module Awsm::Bindgen
       File.join(directory, Dir.children(directory).first)
     end
 
-    # Unpacks an archive, which is in `file`, to the directory `target`.
+    # Unpacks an archive for *release* from *file* into the directory *target*.
     def extract(release : Release, file : String, target : String) : Nil
       Dir.mkdir(target)
       status = Process.run("tar", {"-xf", file, "-C", target}, error: @log)
       raise BuildError.new("cannot unpack #{release.url}") unless status.success?
     end
 
-    # Returns the path of what the block makes of a downloaded file. That happens in
-    # another place first, so that nothing incomplete is used, even when several
-    # programs do this at the same time. `variant` is for what else that depends on.
+    # Returns the cached path produced by the block from a downloaded *release*.
+    #
+    # Work happens in a temporary directory first so incomplete files are never
+    # observed, even across concurrent builds. *variant* distinguishes cached
+    # outputs that depend on additional build parameters.
     def fetch(release : Release, variant : String = "", & : String, String ->) : String
       target = File.join(@directory, "#{release.name}-#{release.digest[0, 12]}#{variant}")
       return target if File.exists?(target)
@@ -60,6 +66,7 @@ module Awsm::Bindgen
       target
     end
 
+    # Downloads *release* to *path* with retries and verifies its SHA-256 digest.
     private def download(release : Release, path : String) : Nil
       @log.puts "Downloading #{release.url}"
       3.times do |attempt|

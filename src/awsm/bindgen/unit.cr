@@ -1,4 +1,5 @@
 module Awsm::Bindgen
+  # Shorthand for `Component::WIT`.
   private alias WIT = Component::WIT
 
   # :nodoc:
@@ -10,18 +11,28 @@ module Awsm::Bindgen
     # items of the world.
     getter key : String?
 
+    # The underlying WIT interface or world.
     getter item : WIT::Interface | WIT::World
+
+    # The Crystal module scope allocated for this unit.
     getter scope : Scope
+
+    # Whether this unit represents an exported interface.
     getter? exported : Bool
 
     # Whether something else than the bindings provides the interface.
     getter? external : Bool
 
+    # Named WIT types defined or imported in this unit.
     getter types : Hash(String, WIT::TypeDef)
+
+    # Functions belonging to this unit.
     getter functions : Array(WIT::Function)
 
     @scopes = {} of WIT::TypeDef => Scope
 
+    # Creates a unit for *item* in *scope* with its *types*, *functions*, and
+    # optional import/export *key*, allocating nested scopes for each type.
     def initialize(@key : String?, @item : WIT::Interface | WIT::World, @scope : Scope,
                    @types : Hash(String, WIT::TypeDef), @functions : Array(WIT::Function), @exported : Bool = false, @external : Bool = false)
       @types.each_value { |type| @scopes[type] = @scope.nested(type.name, reserved(type)) }

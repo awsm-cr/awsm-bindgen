@@ -7,23 +7,27 @@ module Awsm::Bindgen
   # module that is from. So the names get the module as prefix, which is removed
   # when a component is made.
   class Library
-    # The scope with the `lib`, and its name there.
+    # Scope in which the `lib` is declared.
     getter scope : Scope
+    # Constant name of the `lib` within `#scope`.
     getter name : String
 
     @functions = {} of String => {String, String}
 
+    # Creates an import `lib` builder named *name* inside *scope* for WebAssembly
+    # import module *module_name*.
     def initialize(@scope : Scope, @name : String, @module_name : String)
     end
 
-    # Adds a function unless it is there. Returns how to call it from a scope.
+    # Registers an imported function *name* with core signature *type* if not
+    # already present, and returns the expression to call it from *from*.
     def function(name : String, type : ::Awsm::Types::FuncType, from : Scope) : String
       own, _ = @functions[name] ||= {"f#{@functions.size}", Library.signature(type, @scope)}
       "#{from.reference(@scope, @name)}.#{own}"
     end
 
-    # The parameters and the result of a core function in a declaration, which is
-    # in the scope unless it is outside of all.
+    # Formats the parameter list and optional return type for core function
+    # signature *type*, qualifying Crystal types for *scope* when provided.
     def self.signature(type : ::Awsm::Types::FuncType, scope : Scope? = nil) : String
       name = ->(value : ::Awsm::Types::ValueType) { scope ? scope.external(crystal(value)) : crystal(value) }
       params = type.params.map_with_index { |param, i| "p#{i} : #{name.call(param)}" }
@@ -31,7 +35,7 @@ module Awsm::Bindgen
       "#{list}#{type.results.first?.try { |result| " : #{name.call(result)}" }}"
     end
 
-    # The Crystal type of a core value.
+    # Returns the Crystal primitive type name for core WebAssembly value *type*.
     def self.crystal(type : ::Awsm::Types::ValueType) : String
       case type
       when .i32? then "Int32"
@@ -41,6 +45,8 @@ module Awsm::Bindgen
       end
     end
 
+    # Emits the `@[Link]`-annotated `lib` declaration into *output* if any
+    # functions were registered.
     def write(output : Output) : Nil
       return if @functions.empty?
       output.line("# :nodoc:")

@@ -5,6 +5,7 @@
 
 # :nodoc:
 struct Crystal::Iconv
+  # Opens an `iconv` conversion descriptor from *from* to *to*, handling `:skip` for WASI SDK's musl `iconv`.
   def initialize(from : String, to : String, invalid : Symbol? = nil)
     # The usual suffix `//IGNORE` is not known. Instead, `#handle_invalid` skips bytes.
     @skip_invalid = invalid == :skip

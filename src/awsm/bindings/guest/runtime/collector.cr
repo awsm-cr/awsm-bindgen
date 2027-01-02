@@ -36,6 +36,7 @@ module Awsm::Bindings::Runtime
     @@size = 0_u32
     @@disabled = 0
 
+    # Returns the total number of garbage collections performed so far.
     class_getter collections = 0_u64
 
     # Collects garbage if that is possible. Returns false if it is not.
@@ -48,11 +49,13 @@ module Awsm::Bindings::Runtime
       true
     end
 
+    # Re-enables garbage collection after a matching `.disable` call.
     def self.enable : Nil
       raise "GC is not disabled" if @@disabled == 0
       @@disabled &-= 1
     end
 
+    # Disables garbage collection until a matching `.enable` call.
     def self.disable : Nil
       @@disabled &+= 1
     end
@@ -119,11 +122,13 @@ module Awsm::Bindings::Runtime
       end
     end
 
+    # Marks the object containing *address* if *address* falls within the heap range.
     @[AlwaysInline]
     private def self.mark(address : UInt32) : Nil
       mark_object(address) if address &- @@base < @@size
     end
 
+    # Sets the mark bit for the heap object at *address* and queues it for scanning if non-atomic.
     private def self.mark_object(address : UInt32) : Nil
       block = Heap.block(address)
       return if block.null?
@@ -139,6 +144,7 @@ module Awsm::Bindings::Runtime
       @@pending.push({start, start &+ block.value.size})
     end
 
+    # Returns true if the heap object at *address* has been marked during the current collection.
     private def self.marked?(address : UInt32) : Bool
       block = Heap.object_block(address)
       return false if block.null?
@@ -245,20 +251,24 @@ module Awsm::Bindings::Runtime
       follow
     end
 
+    # Registers a finalizer *function* to invoke before *object* is reclaimed.
     def self.add_finalizer(object : Void*, function : Void* -> Nil) : Nil
       @@finalizers.push(Finalizer.new(object.address.to_u32! ^ MASK, function))
     end
 
+    # Unregisters any pending finalizer associated with *object*.
     def self.remove_finalizer(object : Void*) : Nil
       return if @@finalizers.empty?
       hidden = object.address.to_u32! ^ MASK
       @@finalizers.select! { |finalizer| finalizer.object != hidden }
     end
 
+    # Registers a disappearing link at *variable* that is zeroed when its target is collected.
     def self.add_link(variable : Void**) : Nil
       @@links.push(variable.address.to_u32! ^ MASK)
     end
 
+    # Returns true if there are finalized objects waiting for their finalizers to run.
     def self.finalizers? : Bool
       !@@ready.empty?
     end

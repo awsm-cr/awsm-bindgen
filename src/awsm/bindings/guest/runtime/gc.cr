@@ -1,11 +1,13 @@
 # Crystal has no garbage collector for WebAssembly. This is where it gets one.
 module GC
   # :nodoc:
+  # Initializes the guest garbage collector heap.
   def self.init : Nil
     Awsm::Bindings::Runtime::Heap.init
   end
 
   # :nodoc:
+  # Allocates *size* zeroed, pointer-containing bytes from the GC heap.
   @[NoInline]
   def self.malloc(size : LibC::SizeT) : Void*
     __awsm_allocates
@@ -15,6 +17,7 @@ module GC
   end
 
   # :nodoc:
+  # Allocates *size* pointer-free (atomic) bytes from the GC heap.
   @[NoInline]
   def self.malloc_atomic(size : LibC::SizeT) : Void*
     __awsm_allocates
@@ -50,6 +53,7 @@ module GC
   end
 
   # :nodoc:
+  # Prints an out-of-memory diagnostic for *size* bytes and exits the component.
   @[NoInline]
   def self.oom(size : LibC::SizeT) : NoReturn
     # Nothing can be interrupted here.
@@ -65,15 +69,18 @@ module GC
     Awsm::Bindings::Runtime::Collector.collect
   end
 
+  # Re-enables garbage collection after `.disable`.
   def self.enable : Nil
     Awsm::Bindings::Runtime::Collector.enable
   end
 
+  # Disables garbage collection until `.enable` is called.
   def self.disable : Nil
     Awsm::Bindings::Runtime::Collector.disable
   end
 
   # :nodoc:
+  # Immediately frees *pointer* and removes any registered finalizer.
   def self.free(pointer : Void*) : Nil
     return if pointer.null?
     Awsm::Bindings::Runtime::Collector.remove_finalizer(pointer)
@@ -81,29 +88,35 @@ module GC
   end
 
   # :nodoc:
+  # Returns true if *pointer* points inside an allocated GC heap object.
   def self.is_heap_ptr(pointer : Void*) : Bool
     !Awsm::Bindings::Runtime::Heap.object_block(pointer.address.to_u32!).null?
   end
 
   # :nodoc:
+  # Registers *object* to have its `#finalize` method invoked when reclaimed.
   def self.add_finalizer(object : Reference) : Nil
     add_finalizer_impl(object)
   end
 
+  # Registers a typed finalizer callback for *object* with `Collector`.
   private def self.add_finalizer_impl(object : T) : Nil forall T
     Awsm::Bindings::Runtime::Collector.add_finalizer(object.as(Void*), ->(pointer : Void*) { pointer.as(T).finalize; nil })
   end
 
   # :nodoc:
+  # Registers a disappearing link at *pointer* that is cleared when its target is collected.
   def self.register_disappearing_link(pointer : Void**) : Nil
     Awsm::Bindings::Runtime::Collector.add_link(pointer)
   end
 
   # :nodoc:
+  # Returns `{null, main_stack_end}` describing the main thread stack bottom.
   def self.current_thread_stack_bottom : {Void*, Void*}
     {Pointer(Void).null, Awsm::Bindings::Runtime.main_stack_end}
   end
 
+  # Returns current heap allocation and size statistics.
   def self.stats : Stats
     heap = Awsm::Bindings::Runtime::Heap
     used = heap.live.to_u64 &+ heap.allocated
@@ -115,6 +128,7 @@ module GC
       total_bytes: heap.total)
   end
 
+  # Returns detailed GC profiling statistics.
   def self.prof_stats : ProfStats
     stats = self.stats
     ProfStats.new(

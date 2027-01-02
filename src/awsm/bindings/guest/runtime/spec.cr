@@ -4,6 +4,7 @@ macro finished
   {% if @top_level.has_constant?(:Spec) %}
     # :nodoc:
     module Spec::Expectations
+      # Asserts that the yielded block raises an exception of type *klass* optionally matching *message*.
       def expect_raises(klass : T.class, message : String | Regex | Nil = nil, file = __FILE__, line = __LINE__, &) forall T
         begin
           yield

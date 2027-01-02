@@ -2,35 +2,44 @@ module Awsm::Bindgen
   # :nodoc:
   # Types as a component uses them, with conversions from and to its memory.
   class GuestTypes < Types
+    # Shorthand for `Component::AST::Primitive`.
     private alias Primitive = Component::AST::Primitive
 
+    # Canonical ABI layout cache shared across guest code generation.
     getter layouts : Layouts
 
-    # `call` is an expression for the `Bindings::Call` at the place.
+    # Creates a guest type resolver for *plan*, *unit*, and *scope* using
+    # *layouts* and *endpoints*. *call* is an expression for the active
+    # `Bindings::Call`.
     def initialize(plan : Plan, unit : Unit, scope : Scope, @layouts : Layouts, @endpoints : Endpoints, @call : String = "_call")
       super(plan, unit, scope)
     end
 
-    # The same place, for types that are written in another unit.
+    # Returns a `GuestTypes` in the same scope and call context for types
+    # defined in another *unit*.
     def within(unit : Unit) : GuestTypes
       unit == @unit ? self : GuestTypes.new(@plan, unit, @scope, @layouts, @endpoints, @call)
     end
 
-    # The same types as they are named in another scope.
+    # Returns a `GuestTypes` resolving the same unit's types as referenced from
+    # *scope*.
     def from(scope : Scope) : GuestTypes
       GuestTypes.new(@plan, @unit, scope, @layouts, @endpoints, @call)
     end
 
+    # Returns the Crystal type name used for WIT `error-context` values on the
+    # guest (`Awsm::Bindings::ErrorContext`).
     def error_context : String
       bindings("ErrorContext")
     end
 
-    # A method of `Bindings::Memory`.
+    # Returns a qualified reference to `Bindings::Memory.*method*`.
     def memory(method : String) : String
       bindings("Memory.#{method}")
     end
 
-    # An address with an offset.
+    # Returns an expression for *address* shifted forward by *offset* bytes,
+    # folding consecutive constant offsets.
     def at(address : String, offset : Int) : String
       return address if offset == 0
       base, plus, before = address.rpartition(" + ")
@@ -38,13 +47,13 @@ module Awsm::Bindgen
       number ? "#{base} + #{number + offset}" : "#{address} + #{offset}"
     end
 
-    # The size of a value in memory, as argument for a method of the runtime.
+    # Returns the byte size of *type* in linear memory.
     private def size(type : WIT::Type) : UInt32
       @layouts.layout(type).size
     end
 
-    # Reads a value from an address. `depth` makes variables of nested blocks
-    # differ.
+    # Returns an expression reading a value of WIT *type* from memory address
+    # *from*. *depth* disambiguates block variables in nested conversions.
     def load(type : WIT::Type, from : String, depth : Int32 = 1) : String
       @plan.count_type
       item = "_v#{depth}"
@@ -72,24 +81,29 @@ module Awsm::Bindgen
       end
     end
 
-    # Reads a value that is a single number.
+    # Reads a handle-backed *type* represented by a single `Int32` at *from*.
     private def load_flat(type : WIT::Type, from : String) : String
       lift(type, ["#{memory("read")}(#{external("Int32")}, #{from})"]).not_nil!
     end
 
-    # Whether the first byte is not zero.
+    # Returns an expression reading the boolean tag byte at *from*.
     private def flag(from : String) : String
       "#{memory("read")}(#{external("Bool")}, #{from})"
     end
 
+    # Returns the byte offset of the payload in an option or result *type*.
     private def payload_offset(type : WIT::Type) : UInt32
       @layouts.layout(type).payload_offset
     end
 
+    # Returns a `Bindings::Ok` or `Bindings::Err` wrapper expression named *name*
+    # loading optional *type* from *from* at nesting *depth*.
     private def load_case(name : String, type : WIT::Type?, from : String, depth : Int32) : String
       "#{bindings(name)}(#{crystal(type)}).new(#{type ? load(type, from, depth) : "nil"})"
     end
 
+    # Returns an expression reading a list or fixed-length list *type* from
+    # *from* at nesting *depth*.
     private def load_list(type : WIT::ListType, from : String, depth : Int32) : String
       item = "_v#{depth}"
       if bytes?(type)
@@ -101,6 +115,7 @@ module Awsm::Bindgen
       "#{memory("read_fixed")}(#{from}, #{crystal(type)}, #{type.length}, #{size(type.element)}) { |#{item}| #{element} }"
     end
 
+    # Returns an expression loading a named *type* from *from* at nesting *depth*.
     private def load_named(type : WIT::TypeDef, from : String, depth : Int32) : String
       original, unit = @plan.original(type, @unit)
       definition = original.definition
@@ -108,7 +123,9 @@ module Awsm::Bindgen
       "#{name(type)}.load(#{from}, #{@call})"
     end
 
-    # Writes an expression of the Crystal type to an address.
+    # Returns a statement writing Crystal expression *value* of WIT *type* to
+    # memory address *to*. *depth* disambiguates block variables in nested
+    # conversions.
     def store(type : WIT::Type, value : String, to : String, depth : Int32 = 1) : String
       @plan.count_type
       item = "_v#{depth}"
@@ -138,10 +155,13 @@ module Awsm::Bindgen
       end
     end
 
+    # Writes a handle-backed *type* *value* as a single `Int32` at *to*.
     private def store_flat(type : WIT::Type, value : String, to : String) : String
       "#{memory("write")}(#{lower(type, value).not_nil![0]}, #{to})"
     end
 
+    # Returns a statement writing a list or fixed-length list *type* *value* to
+    # *to* at nesting *depth*.
     private def store_list(type : WIT::ListType, value : String, to : String, depth : Int32) : String
       if bytes?(type)
         return "#{memory("write")}(#{value}, #{to})" unless type.length
@@ -154,6 +174,8 @@ module Awsm::Bindgen
       "#{memory("write_fixed")}(#{value}, #{to}, #{type.length}, #{size(type.element)}) { |#{item}, #{place}| #{element} }"
     end
 
+    # Returns a statement storing a named *type* *value* to *to* at nesting
+    # *depth*.
     private def store_named(type : WIT::TypeDef, value : String, to : String, depth : Int32) : String
       original, unit = @plan.original(type, @unit)
       definition = original.definition
@@ -161,14 +183,15 @@ module Awsm::Bindgen
       "#{value}.store(#{to}, #{@call})"
     end
 
-    # Whether arrays have the elements as they are in memory.
+    # Returns whether Crystal `Array` elements of *type* have the exact same
+    # binary representation as in canonical ABI linear memory.
     private def number?(type : WIT::Type) : Bool
       primitive = structure(type)
       primitive.is_a?(Primitive) && !(primitive.bool? || primitive.char? || primitive.string? || primitive.error_context?)
     end
 
-    # The core values for an expression of the Crystal type. Returns nil for what
-    # has to go through memory.
+    # Returns the flattened core value expressions for Crystal expression *value*
+    # of WIT *type*, or `nil` when *type* must be lowered through linear memory.
     def lower(type : WIT::Type, value : String) : Array(String)?
       case type
       when Primitive     then lower_primitive(type, value)
@@ -186,6 +209,7 @@ module Awsm::Bindgen
       end
     end
 
+    # Lowers a primitive *type* expression *value* to its core value expressions.
     private def lower_primitive(type : Primitive, value : String) : Array(String)
       case type
       in .bool?                          then ["(#{value} ? 1 : 0)"]
@@ -198,7 +222,8 @@ module Awsm::Bindgen
       end
     end
 
-    # Whether `#lower` passes the address of the value itself on.
+    # Returns whether `#lower` passes a raw pointer into *type*'s Crystal buffer
+    # directly (so async calls must hold it alive).
     def pointer?(type : WIT::Type) : Bool
       case type
       when Primitive     then type.string?
@@ -211,10 +236,14 @@ module Awsm::Bindgen
       end
     end
 
+    # Returns the `[address, length]` core expressions for buffer *value* using
+    # its *size* method.
     private def pointer(value : String, size : String) : Array(String)
       ["#{memory("address")}(#{value}.to_unsafe)", "#{value}.#{size}"]
     end
 
+    # Lowers a named *type* expression *value* directly to core values when
+    # possible, or returns `nil` if it must go through memory.
     private def lower_named(type : WIT::TypeDef, value : String) : Array(String)?
       original, unit = @plan.original(type, @unit)
       case definition = original.definition
@@ -223,8 +252,8 @@ module Awsm::Bindgen
       end
     end
 
-    # Converts core values to the Crystal type. Returns nil for what has to go
-    # through memory.
+    # Converts flattened core *values* to a Crystal expression of WIT *type*, or
+    # returns `nil` when *type* must be lifted through linear memory.
     def lift(type : WIT::Type, values : Array(String)) : String?
       case type
       when Primitive     then lift_primitive(type, values)
@@ -244,6 +273,7 @@ module Awsm::Bindgen
     # world has in its type, so that nothing can get here.
     private UNUSED = %(raise("no function uses this type"))
 
+    # Lifts core *values* into a Crystal expression for primitive *type*.
     private def lift_primitive(type : Primitive, values : Array(String)) : String
       value = values[0]
       case type
@@ -261,6 +291,8 @@ module Awsm::Bindgen
       end
     end
 
+    # Lifts core *values* into a Crystal expression for named *type* when
+    # possible, or returns `nil` if it must go through memory.
     private def lift_named(type : WIT::TypeDef, values : Array(String)) : String?
       original, unit = @plan.original(type, @unit)
       case definition = original.definition

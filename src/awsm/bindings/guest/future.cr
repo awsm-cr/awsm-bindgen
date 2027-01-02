@@ -15,11 +15,14 @@ module Awsm::Bindings
     @endpoint : Endpoint(T)?
     @handle = 0
 
+    # Creates a component-produced future whose value is computed by *producer*
+    # once the future is lowered and passed on.
     def initialize(&producer : -> T)
       @producer = producer
     end
 
     # :nodoc:
+    # Wraps a received future *handle* and its typed *endpoint*.
     def initialize(@handle : Int32, @endpoint : Endpoint(T))
     end
 
@@ -34,6 +37,7 @@ module Awsm::Bindings
       reader
     end
 
+    # Transfers ownership of the underlying future handle and clears `@handle`.
     private def release : Int32
       raise "the future was read, closed or passed on already" if @handle == 0
       handle = @handle
@@ -62,6 +66,7 @@ module Awsm::Bindings
     end
 
     # :nodoc:
+    # Runs *producer* and writes its result to the writable future *handle* via *endpoint*.
     def self.send(handle : Int32, endpoint : Endpoint(T), producer : Proc(T)) : Nil
       call = Call.new
       memory = call.allocate(endpoint.size)

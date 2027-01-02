@@ -2,14 +2,18 @@ module Awsm::Bindgen
   # :nodoc:
   # Generates bindings for programs that run components.
   class HostGenerator < Generator
+    # Returns the support library path required by generated host bindings.
     protected def support : String
       "awsm-bindgen/bindings"
     end
 
+    # Returns constant names reserved by the host generator in each scope.
     protected def reserved : Plan::Reserved
       Plan::Reserved.new(root: ["WORLD", "Host", "Instance"], imports: ["Host"], exports: [] of String)
     end
 
+    # Emits the world constant, root definitions, imported interface modules,
+    # exported interface modules, and the `Instance` wrapper into *output*.
     protected def write_root(output : Output) : Nil
       imports = @plan.imports.map { |unit| {unit, Imports.new(@plan, unit, output)} }
       write_world(output)
@@ -24,6 +28,8 @@ module Awsm::Bindgen
       exports.write_instance
     end
 
+    # Emits the `WORLD` constant containing the Base64-encoded WIT world and its
+    # resource type registry into *output*.
     private def write_world(output : Output) : Nil
       types = HostTypes.new(@plan, @plan.main, @plan.root)
       output.line("# :nodoc:")
@@ -44,8 +50,8 @@ module Awsm::Bindgen
       output.gap
     end
 
-    # Writes what belongs to the world itself. Interfaces that only have types are
-    # linked along with it.
+    # Writes what belongs to the world itself into *output*. Interfaces in
+    # *types_only* have only type definitions and are linked along with it.
     private def write_main(output : Output, types_only : Array(Unit)) : Nil
       HostDefinitions.new(@plan, @plan.main, output).write
       imports = Imports.new(@plan, @plan.main, output)
@@ -63,6 +69,8 @@ module Awsm::Bindgen
       end
     end
 
+    # Emits the module, type definitions, host traits, and linker helper for an
+    # imported interface *unit* using *imports* into *output*.
     private def write_import(output : Output, unit : Unit, imports : Imports) : Nil
       output.docs(unit.item.metadata)
       output.definition("module #{unit.scope.name}") do

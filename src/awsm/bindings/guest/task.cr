@@ -6,6 +6,7 @@ module Awsm::Bindings
   # `async` may block. Others can wait for fibers of the component, and
   # for time to pass.
   class WouldBlockError < Exception
+    # Creates a `WouldBlockError` with an optional custom *message*.
     def initialize(message = "a function that is not asynchronous cannot wait for the host: declare it as `async` in WIT")
       super
     end
@@ -25,21 +26,30 @@ module Awsm::Bindings
     # What builtins return when something is not complete yet.
     BLOCKED = -1
 
-    # What a callback returns to the host.
-    private EXIT  = 0
-    private YIELD = 1
-    private WAIT  = 2
+    # Callback return code indicating the task has finished.
+    private EXIT = 0
 
-    # Kinds of events, and none at all.
-    private SUBTASK   = 1
+    # Callback return code asking the host to yield and invoke the task again.
+    private YIELD = 1
+
+    # Callback return code asking the host to wait on the task's waitable set.
+    private WAIT = 2
+
+    # Event code indicating a subtask state transition.
+    private SUBTASK = 1
+
+    # Event code indicating the caller cancelled the task.
     private CANCELLED = 6
-    private NONE      = 0
+
+    # Event code indicating no event is available.
+    private NONE = 0
 
     # The state of a subtask that is complete. Later ones are for cancelled ones.
     RETURNED = 2
 
     # A fiber that waits for a subtask, or for a stream or future.
     private class Waiter
+      # Returns the event result code once the waited operation completes, or nil while pending.
       getter result : Int32?
 
       # The task that gets the event.
@@ -48,9 +58,11 @@ module Awsm::Bindings
       # Memory that the host writes to although nothing waits any more.
       property abandoned : Call?
 
+      # Creates a waiter notifying *fiber* and associated with *task*.
       def initialize(@fiber : Fiber | Runtime::Signal, @task : Task?)
       end
 
+      # Records *result* and resumes the waiting fiber or signal unless abandoned.
       def resolve(@result : Int32) : Nil
         return if @abandoned
         fiber = @fiber
@@ -114,11 +126,13 @@ module Awsm::Bindings
       task.run
     end
 
+    # Enqueues *fiber* and runs the scheduler loop until the task yields, waits, or exits.
     protected def start(@fiber : Fiber) : Int32
       fiber.enqueue
       run
     end
 
+    # Invokes the export *block* for this task and marks it as returned upon completion.
     protected def call(block : Task ->) : Nil
       block.call(self)
       @returned = true
@@ -142,6 +156,7 @@ module Awsm::Bindings
       leave
     end
 
+    # Finalizes the task if completed, or prepares its waitable set and returns the callback code.
     private def leave : Int32
       if @returned && @expected == 0
         stop_listening
@@ -163,11 +178,13 @@ module Awsm::Bindings
       end
     end
 
+    # Lazily creates and returns this task's waitable set handle.
     private def set : Int32
       @set = Intrinsics.waitable_set_new if @set == 0
       @set
     end
 
+    # Joins *waitable* to this task's waitable set and increments the expected event count.
     protected def expect(waitable : Int32) : Nil
       Intrinsics.waitable_join(waitable, set)
       @expected += 1
@@ -228,6 +245,7 @@ module Awsm::Bindings
       end
     end
 
+    # Registers *waitable* on this task and marks it direct when awaited by the task's own *fiber*.
     protected def wait(waitable : Int32, fiber : Fiber) : Nil
       expect(waitable)
       @direct = true if fiber == @fiber
@@ -255,6 +273,7 @@ module Awsm::Bindings
       end
     end
 
+    # Dispatches a single component model *event* for *waitable* with *result*.
     protected def handle(event : Int32, waitable : Int32, result : Int32) : Nil
       # The caller does not need the result any more, but waits until the function
       # returns. This is not about any waitable.
@@ -270,6 +289,7 @@ module Awsm::Bindings
       end
     end
 
+    # Resolves the waiter registered for *waitable* upon *event* with *result*.
     protected def self.resolve(event : Int32, waitable : Int32, result : Int32) : Nil
       return if event == SUBTASK && result < RETURNED
       waiter = @@waiters.delete(waitable) || return
@@ -279,6 +299,7 @@ module Awsm::Bindings
       Intrinsics.subtask_drop(waitable) if event == SUBTASK && waiter.abandoned
     end
 
+    # Decrements the expected event count and clears the direct-wait flag.
     protected def resolved : Nil
       @expected -= 1
       @direct = false
@@ -309,6 +330,7 @@ module Awsm::Bindings
       @listening = true
     end
 
+    # Cancels and drops the internal wake-up unit stream when this task exits.
     private def stop_listening : Nil
       return if @reader == 0
       Intrinsics.waitable_join(@reader, 0)
@@ -334,17 +356,20 @@ module Awsm::Bindings
       false
     end
 
+    # Returns true if this task already has a timer armed at or before *time*.
     protected def armed_until?(time : Time::Instant) : Bool
       own = @timer_time
       !own.nil? && own <= time
     end
 
+    # Cancels the currently armed host timer subtask and drops it.
     private def cancel_timer : Nil
       Intrinsics.waitable_join(@timer, 0)
       Intrinsics.subtask_cancel(@timer)
       drop_timer
     end
 
+    # Removes the timer subtask from the waitable set, drops it, and clears timer state.
     private def drop_timer : Nil
       Intrinsics.waitable_join(@timer, 0)
       Intrinsics.subtask_drop(@timer)
@@ -368,6 +393,7 @@ module Awsm::Bindings
     # world with such functions uses this, because it needs other functions of the host.
     macro support_timers
       module ::Awsm::Bindings::Runtime::Events
+        # Adds *timer* and registers `Task#arm` so the host wakes the component when it expires.
         def self.add(timer : Timer) : Nil
           previous_def
           Task.timers ||= ->(task : Task) { task.arm }
@@ -376,6 +402,7 @@ module Awsm::Bindings
 
       # Sockets are those of WASI 0.3, too.
       module ::Awsm::Bindings::Runtime
+        # Marker constant enabling WASI 0.3 asynchronous sockets support.
         ASYNCHRONOUS = true
       end
     end

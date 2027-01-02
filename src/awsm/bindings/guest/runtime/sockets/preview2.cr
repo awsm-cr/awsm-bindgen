@@ -28,6 +28,7 @@ module Awsm::Bindings::Runtime::Sockets
       bytes + alignment unless bytes.value == 0
     end
 
+    # Translates a WASI `error-code` pointer *failure* into an `Errno` (or `Errno::NONE` if nil).
     def self.error(failure : UInt8*?) : Errno
       return Errno::NONE unless failure
       ERRORS[failure.value]? || Errno::EIO
@@ -92,6 +93,7 @@ module Awsm::Bindings::Runtime::Sockets
       end
     end
 
+    # Reads all IP addresses from a WASI 0.2 `resolve-address-stream` *stream* until completion or *timeout*.
     private def self.addresses(stream : Int32, pollable : Int32, timeout : Time::Span?) : Array(Address) | Int32 | Nil
       addresses = [] of Address
       signal = Signal.new
@@ -110,6 +112,7 @@ module Awsm::Bindings::Runtime::Sockets
       end
     end
 
+    # Maps a WASI name-lookup error byte at *failure* to an `Errno` or `LibC::EAI_*` code.
     private def self.name_error(failure : UInt8*) : Int32
       code = failure.value.to_i32
       code < ERRORS.size ? ERRORS[code].value.to_i32 : NAME_ERRORS[code - ERRORS.size]? || LibC::EAI_FAIL
@@ -127,6 +130,7 @@ module Awsm::Bindings::Runtime::Sockets
       @input_ready = 0
       @output_ready = 0
 
+      # Initializes a WASI 0.2 socket wrapper with handle *socket* and IPv6 flag *v6*.
       def initialize(@socket : Int32, @v6 : Bool)
       end
 
@@ -149,12 +153,14 @@ module Awsm::Bindings::Runtime::Sockets
         end
       end
 
+      # Executes a single-step WASI call yielding a result buffer and returns its `Errno`.
       private def complete(& : UInt8* ->) : Errno
         result = uninitialized Result
         yield pointerof(result).as(UInt8*)
         Preview2.error(Preview2.failure(pointerof(result), 1))
       end
 
+      # Executes a WASI call returning an `ip-socket-address` or `Errno`.
       private def address(& : UInt8* ->) : Address | Errno
         result = uninitialized Result
         bytes = pointerof(result).as(UInt8*)
@@ -175,18 +181,21 @@ module Awsm::Bindings::Runtime::Sockets
         failure ? Preview2.error(failure) : (bytes + sizeof(T)).as(T*).value.to_u64
       end
 
+      # Drops *pollable* if non-zero.
       private def drop(pollable : Int32) : Nil
         Poll.drop(pollable) unless pollable == 0
       end
     end
 
     # :nodoc:
+    # WASI 0.2 TCP socket implementation backed by `wasi:sockets/tcp` and `wasi:io/streams`.
     class TCP
       include Common
 
       @input = 0
       @output = 0
 
+      # Creates a new WASI 0.2 TCP socket for IPv6 (*v6* true) or IPv4.
       def self.create(v6 : Bool) : self | Errno
         result = uninitialized Result
         CreateTCP.create(v6 ? 1 : 0, pointerof(result).as(UInt8*))
@@ -194,11 +203,13 @@ module Awsm::Bindings::Runtime::Sockets
         failure ? Preview2.error(failure) : new(pointerof(result).as(Int32*)[1], v6)
       end
 
+      # Lazily subscribes to and returns the socket's readiness pollable.
       private def socket_ready : Int32
         @socket_ready = LibTCP.subscribe(@socket) if @socket_ready == 0
         @socket_ready
       end
 
+      # Binds the TCP socket to *address*.
       def bind(address : Address) : Errno
         error = complete { |result| LibTCP.start_bind(@socket, Preview2.network, *address.flat, result) }
         return error unless error.none?
@@ -207,6 +218,7 @@ module Awsm::Bindings::Runtime::Sockets
         error
       end
 
+      # Starts listening for incoming TCP connections with hint *backlog*.
       def listen(backlog : Int32) : Errno
         unless @bound
           error = bind(Address.any(@v6))
@@ -219,6 +231,7 @@ module Awsm::Bindings::Runtime::Sockets
         finish(1) { |result| LibTCP.finish_listen(@socket, result) } || Errno::NONE
       end
 
+      # Accepts an incoming TCP connection, waiting up to *timeout*.
       def accept(timeout : Time::Span?) : self | Errno | Nil
         result = uninitialized Result
         numbers = pointerof(result).as(Int32*)
@@ -233,10 +246,12 @@ module Awsm::Bindings::Runtime::Sockets
         TCP.new(numbers[1], @v6).tap(&.connected(numbers[2], numbers[3]))
       end
 
+      # Records the connected *input* and *output* stream handles and marks the socket bound.
       protected def connected(@input : Int32, @output : Int32) : Nil
         @bound = true
       end
 
+      # Connects the TCP socket to *address*, waiting up to *timeout*.
       def connect(address : Address, timeout : Time::Span?) : Errno?
         error = complete { |result| LibTCP.start_connect(@socket, Preview2.network, *address.flat, result) }
         return error unless error.none?
@@ -265,6 +280,7 @@ module Awsm::Bindings::Runtime::Sockets
         end
       end
 
+      # Reads bytes from the TCP input stream into *slice*, waiting up to *timeout*.
       def read(slice : Bytes, timeout : Time::Span?) : Int32 | Errno | Nil
         return Errno::ENOTCONN if @input == 0
         result = uninitialized Result
@@ -293,6 +309,7 @@ module Awsm::Bindings::Runtime::Sockets
       # Whether the host may not have sent everything yet that it took.
       @unsent = false
 
+      # Writes bytes from *slice* to the TCP output stream and flushes, waiting up to *timeout*.
       def write(slice : Bytes, timeout : Time::Span?) : Int32 | Errno | Nil
         return Errno::ENOTCONN if @output == 0
         return 0 if slice.empty?
@@ -333,27 +350,33 @@ module Awsm::Bindings::Runtime::Sockets
         0
       end
 
+      # Shuts down the read half of the TCP socket.
       def close_read : Errno
         shutdown(0)
       end
 
+      # Shuts down the write half of the TCP socket.
       def close_write : Errno
         shutdown(1)
       end
 
+      # Calls `wasi:sockets/tcp` shutdown with direction *how*.
       private def shutdown(how : Int32) : Errno
         error = complete { |result| LibTCP.shutdown(@socket, how, result) }
         error.einval? ? Errno::ENOTCONN : error
       end
 
+      # Returns the local bound `Address` of the TCP socket.
       def local_address : Address | Errno
         address { |result| LibTCP.local_address(@socket, result) }
       end
 
+      # Returns the remote peer `Address` of the TCP socket.
       def remote_address : Address | Errno
         address { |result| LibTCP.remote_address(@socket, result) }
       end
 
+      # Queries the TCP socket *option*.
       def option(option : Option) : UInt64 | Errno
         case option
         in .keep_alive?           then number(UInt8) { |result| LibTCP.keep_alive_enabled(@socket, result) }
@@ -365,6 +388,7 @@ module Awsm::Bindings::Runtime::Sockets
         end
       end
 
+      # Sets the TCP socket *option* to *value*.
       def set_option(option : Option, value : UInt64) : Errno
         number = value.to_i64!
         complete do |result|
@@ -401,6 +425,7 @@ module Awsm::Bindings::Runtime::Sockets
     end
 
     # :nodoc:
+    # WASI 0.2 UDP socket implementation backed by `wasi:sockets/udp`.
     class UDP
       include Common
 
@@ -409,6 +434,7 @@ module Awsm::Bindings::Runtime::Sockets
       @incoming = 0
       @outgoing = 0
 
+      # Creates a new WASI 0.2 UDP socket for IPv6 (*v6* true) or IPv4.
       def self.create(v6 : Bool) : self | Errno
         result = uninitialized Result
         CreateUDP.create(v6 ? 1 : 0, pointerof(result).as(UInt8*))
@@ -416,11 +442,13 @@ module Awsm::Bindings::Runtime::Sockets
         failure ? Preview2.error(failure) : new(pointerof(result).as(Int32*)[1], v6)
       end
 
+      # Lazily subscribes to and returns the socket's readiness pollable.
       private def socket_ready : Int32
         @socket_ready = LibUDP.subscribe(@socket) if @socket_ready == 0
         @socket_ready
       end
 
+      # Binds the UDP socket to *address*.
       def bind(address : Address) : Errno
         error = complete { |result| LibUDP.start_bind(@socket, Preview2.network, *address.flat, result) }
         return error unless error.none?
@@ -429,6 +457,7 @@ module Awsm::Bindings::Runtime::Sockets
         error
       end
 
+      # Connects the UDP socket to default peer *address*.
       def connect(address : Address, timeout : Time::Span?) : Errno?
         open(address)
       end
@@ -450,6 +479,7 @@ module Awsm::Bindings::Runtime::Sockets
         Errno::NONE
       end
 
+      # Drops active incoming and outgoing datagram streams and their pollables.
       private def drop_streams : Nil
         return if @incoming == 0
         drop(@input_ready)
@@ -460,6 +490,7 @@ module Awsm::Bindings::Runtime::Sockets
         @incoming = @outgoing = 0
       end
 
+      # Receives a UDP datagram into *slice*, returning `{bytes_read, sender_address}` or an error/nil on timeout.
       def receive(slice : Bytes, timeout : Time::Span?) : {Int32, Address} | Errno | Nil
         if @incoming == 0
           error = open(nil)
@@ -488,6 +519,7 @@ module Awsm::Bindings::Runtime::Sockets
         {count, address}
       end
 
+      # Sends a UDP datagram containing *slice* to *address* (or the connected peer), waiting up to *timeout*.
       def send(slice : Bytes, address : Address?, timeout : Time::Span?) : Int32 | Errno | Nil
         if @outgoing == 0
           return Errno::EDESTADDRREQ unless address
@@ -513,14 +545,17 @@ module Awsm::Bindings::Runtime::Sockets
         end
       end
 
+      # Returns the local bound `Address` of the UDP socket.
       def local_address : Address | Errno
         address { |result| LibUDP.local_address(@socket, result) }
       end
 
+      # Returns the connected peer `Address` of the UDP socket.
       def remote_address : Address | Errno
         address { |result| LibUDP.remote_address(@socket, result) }
       end
 
+      # Queries the UDP socket *option*.
       def option(option : Option) : UInt64 | Errno
         case option
         when .receive_buffer_size? then number(UInt64) { |result| LibUDP.receive_buffer_size(@socket, result) }
@@ -529,6 +564,7 @@ module Awsm::Bindings::Runtime::Sockets
         end
       end
 
+      # Sets the UDP socket *option* to *value*.
       def set_option(option : Option, value : UInt64) : Errno
         case option
         when .receive_buffer_size? then complete { |result| LibUDP.set_receive_buffer_size(@socket, value.to_i64!, result) }
@@ -537,6 +573,7 @@ module Awsm::Bindings::Runtime::Sockets
         end
       end
 
+      # Drops the UDP socket, its datagram streams, and its readiness pollable.
       def close : Nil
         drop(@socket_ready)
         drop_streams

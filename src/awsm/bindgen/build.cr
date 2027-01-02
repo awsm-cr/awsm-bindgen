@@ -11,7 +11,11 @@ module Awsm::Bindgen
   # :nodoc:
   # The `awsm-bindgen build` command.
   module BuildCLI
-    # Runs the command and returns its exit status.
+    # Parses *args*, compiles the specified Crystal program to a WebAssembly
+    # component (or core module with `--core`), and returns the process exit status.
+    #
+    # Help output is written to *stdout*, and build logs or error messages are
+    # written to *stderr*.
     def self.run(args : Array(String), stdout : IO = STDOUT, stderr : IO = STDERR) : Int32
       options = Builder::Options.new
       done = false

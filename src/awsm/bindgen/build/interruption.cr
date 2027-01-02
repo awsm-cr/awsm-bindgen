@@ -40,15 +40,25 @@ module Awsm::Bindgen
     # What programs with the runtime have.
     private RUNTIME = "__awsm_boundary"
 
-    private STATE         = "__awsm_state"
-    private CONSTANTS     = "__awsm_constants"
-    private HELD          = "__awsm_held"
+    # Export name of the interruption state global.
+    private STATE = "__awsm_state"
+
+    # Export name of the global holding the end address of constant data.
+    private CONSTANTS = "__awsm_constants"
+
+    # Export name of the global that suppresses GC while non-zero.
+    private HELD = "__awsm_held"
+
+    # Export name of the linear-memory stack pointer global.
     private STACK_POINTER = "__stack_pointer"
 
     # What the linker has to export.
     EXPORTS = {"__awsm_state", "__awsm_frames", "__awsm_limit", "__awsm_due", CONSTANTS, HELD, STACK_POINTER}
 
+    # Shorthand for `AST::Instruction`.
     private alias Instruction = AST::Instruction
+
+    # Shorthand for `AST::Opcode`.
     private alias Op = AST::Opcode
 
     # Changes a module, unless it does not have the runtime. Raises `BuildError` if the
@@ -62,6 +72,8 @@ module Awsm::Bindgen
 
     @globals : Globals
 
+    # Creates an interruption pass for *module*, locating all required runtime
+    # globals and the stack-overflow handler export.
     private def initialize(@module : AST::Module)
       @globals = Globals.new(global(STATE), global("__awsm_frames"), global("__awsm_limit"), global("__awsm_due"), global(STACK_POINTER), export("__awsm_overflow", :function))
     end
@@ -74,14 +86,21 @@ module Awsm::Bindgen
       @module.globals[index] = AST::Global.new(@module.globals[index].global_type, value)
     end
 
+    # Returns the global index exported under *name*, or raises `BuildError`.
     private def global(name : String) : UInt32
       export(name, :global)
     end
 
+    # Returns the index of the export matching *name* and *kind*, or raises
+    # `BuildError`.
     private def export(name : String, kind : ::Awsm::Types::ExternalKind) : UInt32
       @module.exports.find { |export| export.name == name && export.kind == kind }.try(&.index) || raise BuildError.new("the program does not have #{name}")
     end
 
+    # Runs the full interruption transformation on the module: records constant
+    # data bounds, inserts safepoints and holds, outlines non-interruptible loops,
+    # inserts stack-overflow checks, rewrites interruptible functions, strips
+    # internal `__awsm*` exports, and eliminates dead code.
     protected def apply : Nil
       tell_constants
       program = Program.new(@module, @globals.due, @module.exports.find(&.name.== HELD).try(&.index))
@@ -114,6 +133,8 @@ module Awsm::Bindgen
       Opt::DeadCodeEliminationPass.new.run(@module)
     end
 
+    # Returns a copy of *function* whose *body* has been cleaned up by
+    # `#prepare(body, index, program)`.
     private def prepare(function : AST::Function, body : AST::Expression, index : UInt32, program : Program) : AST::Function
       AST::Function.new(function.type_idx, function.locals, prepare(body, index, program))
     end

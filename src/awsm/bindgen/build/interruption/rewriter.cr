@@ -40,9 +40,16 @@ module Awsm::Bindgen
     # start, after calls, and at the start of some blocks. Where these start with a
     # safepoint (see `Program`), one check is enough for both.
     class Rewriter
+      # Shorthand for `AST::Instruction`.
       private alias Instruction = AST::Instruction
+
+      # Shorthand for `AST::Expression`.
       private alias Expression = AST::Expression
+
+      # Shorthand for `AST::Opcode`.
       private alias Op = AST::Opcode
+
+      # Shorthand for `Awsm::Types::ValueType`.
       private alias Type = ::Awsm::Types::ValueType
 
       # The most places to jump to in one block, as blocks must not be nested too
@@ -57,17 +64,23 @@ module Awsm::Bindgen
 
       # A block of the new code that can be jumped to the end of.
       private class Label
+        # Nesting depth of this block in `@nesting`.
         property depth : Int32
 
+        # Creates a label with an initial nesting *depth*.
         def initialize(@depth : Int32 = 0)
         end
       end
 
       # Where the function is left after some calls, and the variables to save there.
       private class Exit
+        # Local indices that must be saved into the frame at this exit.
         getter saved : Set(UInt32)
+
+        # Target block label jumped to when leaving the function via this exit.
         property! label : Label
 
+        # Creates an exit that saves the locals in *saved*.
         def initialize(@saved : Set(UInt32))
         end
       end
@@ -112,6 +125,8 @@ module Awsm::Bindgen
         @groups = Set(UInt64).new
       end
 
+      # Rewrites the function to support suspending and resuming at every
+      # interruptible call site, returning the new `AST::Function`.
       def rewrite : AST::Function
         find_places
         find_exits
@@ -130,6 +145,8 @@ module Awsm::Bindgen
       @resume = [] of Instruction
       @body = [] of Instruction
 
+      # Builds the top-level rewritten function body: nested exit blocks, frame
+      # finalization, and dummy zero return values for the unwind path.
       private def body : Expression
         content = enter_label { leave(@exits.values.uniq!) }
         body = [AST::BlockInstruction.new(Op::Block, AST::BlockType.empty, content)] of Instruction
@@ -162,6 +179,7 @@ module Awsm::Bindgen
         result
       end
 
+      # Appends a new local of *type* to the function and returns its index.
       private def add_local(type : Type) : UInt32
         @locals << type
         @locals.size.to_u32 - 1
@@ -225,11 +243,14 @@ module Awsm::Bindgen
       # What is before a place to jump to: `start` is the position of the first
       # instruction after it, and `operands` are the types of what is on the stack.
       private record Landing, start : Int32, place : Place, operands : Array(Type), selector : UInt32?, call : Bool do
+        # Returns `true` if this landing directly precedes a call instruction rather
+        # than a nested block.
         def call? : Bool
           call
         end
       end
 
+      # Collects all interruptible `Landing` points directly inside *body*.
       private def landings(body : Expression) : Array(Landing)
         landings = [] of Landing
         first = 0
@@ -353,6 +374,7 @@ module Awsm::Bindgen
         output
       end
 
+      # Pushes *label* onto `@nesting` and records its current depth.
       private def push(label : Label) : Nil
         label.depth = @nesting.size
         @nesting << label
@@ -365,10 +387,12 @@ module Awsm::Bindgen
         !live.nil? && !live.empty?
       end
 
+      # Returns the index in *body* of the call or block instruction matching *landing*.
       private def landing_index(body : Expression, landing : Landing) : Int32
         (landing.start...body.size).find! { |i| @places[body[i].object_id]?.try(&.numbers) == landing.place.numbers }
       end
 
+      # Returns `true` if *instruction* is a `BlockInstruction` or `TryTableInstruction`.
       private def block?(instruction : Instruction) : Bool
         instruction.is_a?(AST::BlockInstruction | AST::TryTableInstruction)
       end
@@ -437,6 +461,8 @@ module Awsm::Bindgen
         end
       end
 
+      # Rewrites a structured block or `try_table` *instruction* and appends it to
+      # *output*, forwarding *dispatch* if the block contains interruptible calls.
       private def append_block(output : Expression, instruction : Instruction, dispatch : Dispatch?) : Nil
         interruptible = @places.has_key?(instruction.object_id)
         dispatch ||= Dispatch.new([] of Target, entry: false) if interruptible
@@ -449,6 +475,8 @@ module Awsm::Bindgen
         end
       end
 
+      # Rewrites *body* inside a new label scope; when *hidden* is `true`, the block
+      # is a synthetic grouping block invisible to original branch indices.
       private def inside(body : Expression, dispatch : Dispatch?, hidden : Bool = false) : Expression
         enter_label do |label|
           @labels << label unless hidden
@@ -470,10 +498,12 @@ module Awsm::Bindgen
         end
       end
 
+      # Translates an original relative branch *label* index into its new relative depth.
       private def depth(label : UInt32) : UInt32
         depth(@labels[@labels.size - 1 - label])
       end
 
+      # Returns the relative branch depth from the current nesting level to *label*.
       private def depth(label : Label) : UInt32
         (@nesting.size - 1 - label.depth).to_u32
       end
@@ -505,6 +535,8 @@ module Awsm::Bindgen
         output << AST::BlockInstruction.new(Op::Block, AST::BlockType.empty, content)
       end
 
+      # Emits a `br_table` dispatch into *code* routing the resume state to *targets*
+      # or falling through to *skip*.
       private def jump(code : Expression, targets : Array(Target), skip : Label) : Nil
         return if targets.empty?
         first = targets.min_of(&.numbers.begin)
@@ -574,6 +606,7 @@ module Awsm::Bindgen
         output << local(Op::LocalGet, @frame) << access(Type::I32, 0, store: false) << global(Op::GlobalSet, @globals.state)
       end
 
+      # Builds a memory load or store instruction for *type* at frame *offset*.
       private def access(type : Type, offset : Int32, store : Bool) : Instruction
         memarg = AST::MemArg.new(2_u32, offset)
         if type.v128?
@@ -588,6 +621,8 @@ module Awsm::Bindgen
         AST::MemoryInstruction.new(opcode, memarg)
       end
 
+      # Returns a zero-constant instruction of *type* for placeholder return values
+      # when unwinding an interrupted function.
       private def zero(type : Type) : Instruction
         case type
         when .i32? then i32(0)
@@ -598,22 +633,27 @@ module Awsm::Bindgen
         end
       end
 
+      # Builds an `AST::SimpleInstruction` for *opcode*.
       private def simple(opcode : Op) : Instruction
         AST::SimpleInstruction.new(opcode)
       end
 
+      # Builds an `i32.const` instruction with *value*.
       private def i32(value : Int32) : Instruction
         AST::I32ConstInstruction.new(value)
       end
 
+      # Builds a local variable instruction with *opcode* and *index*.
       private def local(opcode : Op, index : UInt32) : Instruction
         AST::VarInstruction.new(opcode, index)
       end
 
+      # Builds a global variable instruction with *opcode* and *index*.
       private def global(opcode : Op, index : UInt32) : Instruction
         AST::VarInstruction.new(opcode, index)
       end
 
+      # Builds a branch instruction with *opcode* targeting *label*.
       private def branch(opcode : Op, label : Label) : Instruction
         AST::BrInstruction.new(opcode, depth(label))
       end

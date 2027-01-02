@@ -4,25 +4,31 @@ module Awsm::Bindings::Runtime
   class Timer
     include Crystal::EventLoop::Event
 
+    # Returns the monotonic instant at which this timer expires.
     getter time = Time::Instant.new(0, 0)
     @action : Channel::TimeoutAction?
 
+    # Creates a timer event associated with *fiber*.
     def initialize(@fiber : Fiber)
     end
 
+    # Schedules this timer to expire after *timeout*, optionally notifying *timeout_select_action*.
     def add(timeout : Time::Span, timeout_select_action : Channel::TimeoutAction? = nil) : Nil
       @time = Time.instant + timeout
       @action = timeout_select_action
       Events.add(self)
     end
 
+    # No-op overload when *timeout* is nil.
     def add(timeout : Nil) : Nil
     end
 
+    # Releases the timer by removing it from the active timer queue.
     def free : Nil
       delete
     end
 
+    # Removes this timer from the active timer queue.
     def delete : Nil
       Events.delete(self)
     end
@@ -69,16 +75,19 @@ module Awsm::Bindings::Runtime
       @@source.try(&.call(Time::Span.zero))
     end
 
+    # Lazily initializes and returns the sorted array of active timers.
     private def self.timers : Array(Timer)
       @@timers ||= [] of Timer
     end
 
+    # Inserts *timer* into the active timer queue in expiration order.
     def self.add(timer : Timer) : Nil
       # Later ones for the same time come after those that are there.
       index = timers.bsearch_index { |other| other.time > timer.time } || timers.size
       timers.insert(index, timer)
     end
 
+    # Removes *timer* from the active timer queue.
     def self.delete(timer : Timer) : Nil
       timers.delete(timer)
     end
@@ -115,22 +124,27 @@ end
 
 # :nodoc:
 class Crystal::EventLoop::Wasi
+  # Fires any expired timers and returns whether at least one fired.
   def run(blocking : Bool) : Bool
     Awsm::Bindings::Runtime::Events.fire
   end
 
+  # No-op on single-threaded WASI event loops.
   def interrupt : Nil
   end
 
+  # Suspends the current fiber for *duration*.
   def sleep(duration : ::Time::Span) : Nil
     Awsm::Bindings::Runtime::Timer.new(::Fiber.current).add(duration)
     ::Fiber.suspend
   end
 
+  # Creates a timer event used to resume *fiber*.
   def create_resume_event(fiber : ::Fiber) : Crystal::EventLoop::Event
     Awsm::Bindings::Runtime::Timer.new(fiber)
   end
 
+  # Creates a timer event used for channel select timeouts on *fiber*.
   def create_timeout_event(fiber : ::Fiber) : Crystal::EventLoop::Event
     Awsm::Bindings::Runtime::Timer.new(fiber)
   end

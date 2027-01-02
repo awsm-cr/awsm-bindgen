@@ -23,27 +23,46 @@ module Awsm::Bindgen
     # these do not know when. So their calls of `__awsm_once` do not make them
     # interruptible. If nothing else does, they call `__awsm_once_uninterrupted`.
     class Program
+      # Shorthand for `AST::Instruction`.
       private alias Instruction = AST::Instruction
 
+      # Reasons why a function or call site may be interrupted.
       @[Flags]
       enum Kind
         Switch
         Collect
       end
 
-      # What the runtime tells about its functions, by names of exports.
-      private SWITCH    = "__awsm_switch"
-      private COLLECT   = "__awsm_collect"
+      # Export name of the fiber-switching runtime leaf function.
+      private SWITCH = "__awsm_switch"
+
+      # Export name of the garbage-collection runtime leaf function.
+      private COLLECT = "__awsm_collect"
+
+      # Export name of the safepoint polling runtime function.
       private SAFEPOINT = "__awsm_safepoint"
-      private BOUNDARY  = "__awsm_boundary"
-      private QUIET     = "__awsm_quiet"
-      private ONCE      = "__awsm_once"
-      private QUIETLY   = "__awsm_once_uninterrupted"
+
+      # Export name of the marker indicating an interruption boundary caller.
+      private BOUNDARY = "__awsm_boundary"
+
+      # Export name of the marker indicating a non-interruptible boundary caller.
+      private QUIET = "__awsm_quiet"
+
+      # Export name of the one-time initializer helper for interruptible callers.
+      private ONCE = "__awsm_once"
+
+      # Export name of the one-time initializer helper for non-interruptible callers.
+      private QUIETLY = "__awsm_once_uninterrupted"
+
+      # Export name of the marker indicating a function allocates heap objects.
       private ALLOCATES = "__awsm_allocates"
 
       # A function with its calls of others that can be interrupted.
       private class Function
+        # Current instruction body of the function.
         getter body : AST::Expression
+
+        # Control-flow graph computed for `#body`.
         getter flow : Flow
 
         # The index of the block that a call is in.
@@ -52,12 +71,16 @@ module Awsm::Bindgen
         # Variables that were added to those that it had.
         property added = [] of ::Awsm::Types::ValueType
 
-        # What it says about itself. See `Interruption`.
+        # Whether the function is an interruption boundary (calls `__awsm_boundary`).
         property? boundary = false
+
+        # Whether the boundary suppresses interruption (calls `__awsm_quiet`).
         property? quiet = false
+
+        # Whether the function allocates heap memory (calls `__awsm_allocates`).
         property? allocates = false
 
-        # `locals` is the number of its variables.
+        # Creates analysis state for a function with *body* and *locals* total locals.
         def initialize(@body : AST::Expression, @locals : Int32)
           @flow = Flow.new(body, @locals)
           @places = Array.new(@flow.calls.size, 0)
@@ -76,6 +99,7 @@ module Awsm::Bindgen
           function
         end
 
+        # Total number of local variables (parameters plus locals) in the function.
         getter locals
 
         # The number of the call that is only made on the way to an exception.
@@ -125,10 +149,12 @@ module Awsm::Bindgen
         @functions[index - @imports].added
       end
 
+      # Returns the transformed instruction body of the function at *index*.
       def body(index : UInt32) : AST::Expression
         @functions[index - @imports].body
       end
 
+      # Returns the control-flow graph of the function at *index*.
       def flow(index : UInt32) : Flow
         @functions[index - @imports].flow
       end
@@ -181,6 +207,7 @@ module Awsm::Bindgen
         @module.types.index_of(@module.types.func_type(type)) || type
       end
 
+      # Collects all table-referenced functions grouped by their canonical type index.
       private def find_tables : Nil
         @module.elements.each &.init.each &.each do |instruction|
           next unless instruction.is_a?(AST::RefFuncInstruction)
@@ -189,6 +216,8 @@ module Awsm::Bindgen
         end
       end
 
+      # Builds the reverse call graph mapping each callee function or indirect call
+      # type to its `{caller_func_idx, call_number}` call sites.
       private def find_callers : Nil
         @functions.each_with_index do |function, i|
           function.flow.calls.each_with_index do |instruction, call|
@@ -201,6 +230,7 @@ module Awsm::Bindgen
         end
       end
 
+      # Flags functions that call the `QUIET`, `BOUNDARY`, or `ALLOCATES` markers.
       private def mark : Nil
         # What a boundary calls may be started again and again, unless it is quiet.
         each_caller(QUIET) { |function| function.boundary = function.quiet = true }
@@ -208,6 +238,7 @@ module Awsm::Bindgen
         each_caller(ALLOCATES, &.allocates=(true))
       end
 
+      # Yields each defined `Function` that directly calls the exported *marker*.
       private def each_caller(marker : String, & : Function ->) : Nil
         index = @exports[marker]? || return
         @callers[{:function, index}]?.try &.each { |caller, _| yield @functions[caller - @imports] }
@@ -289,6 +320,8 @@ module Awsm::Bindgen
         started
       end
 
+      # Inserts a safepoint block calling *safepoint* at the start of every loop in
+      # *body* whose object ID appears in *loops*.
       private def in_loops(body : AST::Expression, loops : Set(UInt64), safepoint : UInt32) : AST::Expression
         return body if loops.empty?
         body.map do |instruction|
@@ -305,6 +338,7 @@ module Awsm::Bindgen
         end
       end
 
+      # Builds a gated safepoint block that skips calling *function* when `@due` is 0.
       private def safepoint(function : UInt32) : Instruction
         content = [
           AST::VarInstruction.new(AST::Opcode::GlobalGet, @due), AST::SimpleInstruction.new(AST::Opcode::I32Eqz),
@@ -348,6 +382,7 @@ module Awsm::Bindgen
         end
       end
 
+      # Returns `true` if the first instruction of *body* is an inserted safepoint block.
       private def starts_with_safepoint?(body : AST::Expression) : Bool
         first = body.first?
         first.is_a?(AST::BlockInstruction) && safepoint?(first.body)

@@ -5,17 +5,24 @@ module Awsm::Bindgen
   # The builtins for a type are named after a function that has it as part of its
   # own type. Any will do, since these types are compared by what they consist of.
   class Endpoints
+    # Union of WIT stream and future endpoint types.
     private alias Type = WIT::StreamType | WIT::FutureType
+    # Shorthand for core WebAssembly value types.
     private alias Core = ::Awsm::Types::ValueType
+    # Shorthand for core WebAssembly function types.
     private alias CoreType = ::Awsm::Types::FuncType
 
+    # Name of the generated module holding endpoint builtin wrappers.
     NAME = "Endpoints"
 
-    # `position` is the one among the streams and futures of the function.
+    # Metadata for a single deduplicated stream or future endpoint type.
+    # *position* is the index among the streams and futures of *function*.
     private record Item, type : Type, unit : Unit, constant : String, module_name : String, function : WIT::Function, position : Int32
 
     @items = {} of String => Item
 
+    # Collects all stream and future endpoint types referenced across *plan*
+    # using *layouts* for element sizing.
     def initialize(@plan : Plan, @layouts : Layouts)
       # Names from outside of all modules identify a type.
       @outside = Scope.new("")
@@ -25,10 +32,13 @@ module Awsm::Bindgen
       add(@plan.main, @plan.functions, "[export]$root")
     end
 
+    # Returns whether the world uses no streams or futures.
     def empty? : Bool
       @items.empty?
     end
 
+    # Scans *functions* in *unit* (imported or exported under *module_name*) and
+    # records each distinct stream or future endpoint type.
     private def add(unit : Unit, functions : Array(WIT::Function), module_name : String) : Nil
       functions.each do |function|
         position = -1
@@ -42,8 +52,8 @@ module Awsm::Bindgen
       end
     end
 
-    # Yields the streams and futures in a type along with the unit in which names
-    # have a meaning, in the order in which builtins count them.
+    # Yields the streams and futures in *type* along with the *unit* in which
+    # names have a meaning, in the order in which builtins count them.
     private def each(type : WIT::Type, unit : Unit, &block : Type, Unit ->) : Nil
       @plan.count_type
       return if type.is_a?(WIT::OwnType | WIT::BorrowType)
@@ -59,21 +69,25 @@ module Awsm::Bindgen
       end
     end
 
+    # Returns the deduplication key for endpoint *type* resolved within *unit*.
     private def key(type : Type, unit : Unit) : String
       types(unit, @outside).crystal(type)
     end
 
+    # Returns a `GuestTypes` resolver for *unit* in *scope*.
     private def types(unit : Unit, scope : Scope) : GuestTypes
       GuestTypes.new(@plan, unit, scope, @layouts, self, "call")
     end
 
-    # The object that has the builtins for a type, as seen from a scope; nil if no
-    # function uses the type.
+    # Returns the constant path for the endpoint wrapper of *type* using *types*
+    # as seen from *scope*, or `nil` if no function uses *type*.
     def reference(type : Type, types : GuestTypes, scope : Scope) : String?
       item = @items[types.from(@outside).crystal(type)]? || return
       "#{scope.reference(@plan.root, NAME)}::#{item.constant.upcase}"
     end
 
+    # Emits the `Endpoints` module containing a wrapper class and singleton
+    # constant for each collected stream or future type into *output*.
     def write(output : Output) : Nil
       return if empty?
       output.line("# :nodoc:")
@@ -83,6 +97,8 @@ module Awsm::Bindgen
       end
     end
 
+    # Emits the `Bindings::Endpoint` subclass and its builtin `lib` for *item*
+    # into *output*.
     private def write_item(item : Item, output : Output) : Nil
       scope = Scope.new(item.constant, @scope, ["Builtins"])
       types = types(item.unit, scope)
@@ -118,6 +134,9 @@ module Awsm::Bindgen
       end
     end
 
+    # Registers and returns a call expression for the canonical *operation*
+    # builtin of *item* in *library* from *scope*, with core *params*, optional
+    # *result*, and call *args*.
     private def call(item : Item, library : Library, scope : Scope, operation : String, params : Array(Core), result : Core?, args = [] of String) : String
       kind = item.type.is_a?(WIT::StreamType) ? "stream" : "future"
       # Reading and writing must not block, since the task may have more to do.

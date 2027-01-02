@@ -36,6 +36,8 @@ module Awsm::Bindings
     @endpoint : Endpoint(T)?
     @handle = 0
 
+    # Creates a component-produced stream that invokes *producer* for each chunk
+    # of elements and optionally runs *on_close* when the stream ends or is closed.
     def initialize(*, on_close : Proc(_)? = nil, &producer : -> Array(T) | Slice(T) | Nil)
       @producer = producer
       # WebAssembly checks what indirect calls return, so a function that returns
@@ -54,6 +56,7 @@ module Awsm::Bindings
     end
 
     # :nodoc:
+    # Wraps a received stream *handle* and its typed *endpoint*.
     def initialize(@handle : Int32, @endpoint : Endpoint(T))
     end
 
@@ -69,6 +72,7 @@ module Awsm::Bindings
       reader
     end
 
+    # Transfers ownership of the underlying stream handle and clears `@handle`.
     private def release : Int32
       raise "the stream was read to its end, closed or passed on already" if @handle == 0
       handle = @handle
@@ -125,9 +129,11 @@ module Awsm::Bindings
   # :nodoc:
   # Writes the elements of a stream that was passed on.
   class StreamProducer(T)
+    # Creates a producer driving the writable *handle* via *endpoint* using *producer* and *on_close*.
     def initialize(@handle : Int32, @endpoint : Endpoint(T), @producer : Proc(Array(T) | Slice(T) | Nil), @on_close : Proc(Nil)?)
     end
 
+    # Pulls chunks from the producer proc and writes them until exhausted or closed by the reader.
     def run : Nil
       while items = @producer.call
         next if items.empty?
@@ -152,6 +158,7 @@ module Awsm::Bindings
       true
     end
 
+    # Serializes *items* into linear memory owned by *call* and returns the buffer pointer.
     private def store(items : Array(T) | Slice(T), call : Call) : UInt8*
       {% if T == UInt8 %}
         items.to_unsafe

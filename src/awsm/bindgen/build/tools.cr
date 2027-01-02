@@ -7,6 +7,7 @@ module Awsm::Bindgen
   # Releases of these are downloaded when they are needed for the first time. Their
   # hashes are known, so that they cannot be anything else.
   class Tools
+    # Base download URL prefix for WASI SDK release archives.
     private SDK = "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-35/wasi-sdk-35.0-"
 
     # The WASI SDK by system. It has a compiler for LLVM IR and C, a linker and a C
@@ -18,6 +19,7 @@ module Awsm::Bindgen
       "x86_64-macos" => "6499bc021cfe4d9130505ea54e3fa2334c994db8839051fb400eefbbe55f3b52",
     }
 
+    # Base download URL prefix for Wasmtime WASI preview 1 adapter modules.
     private WASMTIME = "https://github.com/bytecodealliance/wasmtime/releases/download/v52.0.1/wasi_snapshot_preview1."
 
     # Modules that implement the version of WASI that the C library uses by means of
@@ -39,11 +41,14 @@ module Awsm::Bindgen
 
     @downloads : Downloads
 
-    # `directory` is where tools are kept, and `log` is told what is downloaded.
+    # Creates a tool manager caching downloads in *directory* and writing progress
+    # logs to *log*.
     def initialize(directory : String = Tools.default_directory, @log : IO = STDERR)
       @downloads = Downloads.new(directory, @log)
     end
 
+    # Returns the default cache directory for downloaded build tools, honoring
+    # `AWSM_BINDGEN_TOOLS` and `XDG_CACHE_HOME`.
     def self.default_directory : String
       ENV["AWSM_BINDGEN_TOOLS"]?.presence || File.join(ENV["XDG_CACHE_HOME"]?.presence || Path.home.join(".cache").to_s, "awsm-bindgen")
     end

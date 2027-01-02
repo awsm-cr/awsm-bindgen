@@ -6,6 +6,7 @@ module Awsm::Bindgen
     # The control flow of a function: blocks of instructions that run one after the
     # other, and where each may continue.
     class Flow
+      # Shorthand for `AST::Instruction`.
       private alias Instruction = AST::Instruction
 
       # What a block does that matters: a local that is read or written, or a call.
@@ -15,11 +16,16 @@ module Awsm::Bindgen
         Call
       end
 
+      # A single local read, local write, or call event recorded inside a `Block`.
       record Event, action : Action, index : UInt32
 
       # :nodoc:
+      # A basic block of straight-line events and outgoing control-flow edges.
       class Block
+        # Local accesses and calls occurring in order within this block.
         getter events = [] of Event
+
+        # Indices of blocks that control may transfer to after this block.
         getter successors = [] of Int32
 
         # Whether nothing comes after the block, because it traps or throws.
@@ -28,6 +34,7 @@ module Awsm::Bindgen
         # The number of the innermost loop with the block in its code.
         getter loop : Int32?
 
+        # Creates a basic block belonging to the innermost enclosing *loop* (or `nil`).
         def initialize(@loop : Int32?)
         end
       end
@@ -35,6 +42,7 @@ module Awsm::Bindgen
       # A loop, the block at its start, the one after its code, which has all blocks
       # between them, and the number of the loop around it, which is lower.
       record Loop, instruction : Instruction, start : Int32, finish : Int32, outer : Int32? do
+        # Returns `true` if *block* lies within this loop's block index range.
         def includes?(block : Int32) : Bool
           start <= block < finish
         end
@@ -49,6 +57,7 @@ module Awsm::Bindgen
       # Blocks where exceptions are caught.
       getter catches = Set(Int32).new
 
+      # All loops discovered in the function, in outer-before-inner order.
       getter loops = [] of Loop
 
       # The loops whose code is left at its end.
@@ -63,7 +72,7 @@ module Awsm::Bindgen
       @labels = [] of Int32
       @handlers = [] of Array(Int32)
 
-      # `locals` is how many of them there are.
+      # Builds the control-flow graph for *body* with *locals* total local variables.
       def initialize(body : AST::Expression, @locals : Int32)
         2.times { add }
         @current = @blocks[0]
@@ -80,6 +89,7 @@ module Awsm::Bindgen
         end
       end
 
+      # Records events and control-flow edges for a single *instruction*.
       private def visit(instruction : Instruction) : Nil
         case instruction
         when AST::VarInstruction
@@ -117,6 +127,8 @@ module Awsm::Bindgen
         end
       end
 
+      # Handles control-flow-terminating simple instructions (`return`, `throw_ref`,
+      # and `unreachable`).
       private def visit_simple(instruction : Instruction) : Nil
         case instruction.opcode
         when .return?
@@ -129,6 +141,7 @@ module Awsm::Bindgen
         end
       end
 
+      # Visits a `loop` *instruction*, recording its header, body, and exit range.
       private def visit_loop(instruction : AST::BlockInstruction) : Nil
         outer = @loop
         @loop = number = @loops.size
@@ -145,6 +158,7 @@ module Awsm::Bindgen
         @ends << number
       end
 
+      # Visits a structured `block` or `try_table` *body* and starts its exit block.
       private def visit_block(body : AST::Expression) : Nil
         exit = add
         @labels << exit
@@ -155,15 +169,18 @@ module Awsm::Bindgen
         start(exit)
       end
 
+      # Appends a new `Block` to `#blocks` and returns its index.
       private def add : Int32
         @blocks << Block.new(@loop)
         @blocks.size - 1
       end
 
+      # Resolves a relative branch label *index* to its target block index.
       private def label(index : UInt32) : Int32
         @labels[@labels.size - 1 - index]
       end
 
+      # Appends an `Event` with *action* and *index* to the current block.
       private def event(action : Action, index : UInt32) : Nil
         @current.try(&.events.<< Event.new(action, index))
       end
@@ -180,14 +197,17 @@ module Awsm::Bindgen
         @current = @blocks[block]
       end
 
+      # Adds control-flow edges from the current block to every active exception handler.
       private def raise_to_handlers : Nil
         @handlers.each &.each { |handler| continue(handler) }
       end
 
+      # Clears the current block after an unconditional transfer of control.
       private def leave : Nil
         @current = nil
       end
 
+      # Marks the current block as terminating via trap or throw and clears it.
       private def stop : Nil
         @current.try(&.stops=(true))
         leave
@@ -208,6 +228,7 @@ module Awsm::Bindgen
         doomed
       end
 
+      # For each block index, the list of predecessor block indices that have edges to it.
       getter predecessors : Array(Array(Int32)) do
         predecessors = Array.new(@blocks.size) { [] of Int32 }
         @blocks.each_with_index { |block, i| block.successors.each { |other| predecessors[other] << i } }
@@ -276,6 +297,7 @@ module Awsm::Bindgen
         result
       end
 
+      # Returns `true` if *local* is live at the start of *block*.
       def live?(local : UInt32, block : Int32) : Bool
         live[block].bsearch { |other| other >= local } == local
       end

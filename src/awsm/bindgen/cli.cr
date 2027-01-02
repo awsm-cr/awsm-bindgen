@@ -5,7 +5,11 @@ module Awsm::Bindgen
   # :nodoc:
   # The `awsm-bindgen` command.
   module CLI
-    # Runs the command and returns its exit status.
+    # Parses *args*, loads the target WIT package or component, writes generated
+    # bindings to the configured output file or *stdout*, and returns the process
+    # exit status.
+    #
+    # Help output is written to *stdout* and errors are reported to *stderr*.
     def self.run(args : Array(String), stdout : IO = STDOUT, stderr : IO = STDERR) : Int32
       world = module_name = output = nil
       features = [] of String
@@ -51,6 +55,8 @@ module Awsm::Bindgen
       fail(stderr, error.message)
     end
 
+    # Sanitizes *message* against terminal control sequences, prints it to *stderr*,
+    # and returns a non-zero exit status (`1`).
     private def self.fail(stderr : IO, message : String?) : Int32
       # Messages quote files, which could contain sequences that control a terminal.
       printable = message.to_s.scrub.gsub { |char| char.printable? || char.in?('\n', '\t') ? char : char.unicode_escape }

@@ -7,6 +7,8 @@ module Awsm::Bindgen
 
     @layouts = Layouts.new
 
+    # Creates a guest binding generator for *world* under an optional
+    # *module_name*.
     def initialize(world : WIT::World, module_name : String?)
       super
       @symbols = Symbols.new(@plan.root.name)
@@ -14,10 +16,12 @@ module Awsm::Bindgen
       @definitions = String::Builder.new
     end
 
+    # Returns the support library path required by generated guest bindings.
     protected def support : String
       "awsm-bindgen/guest"
     end
 
+    # Returns constant names reserved by the guest generator in each scope.
     protected def reserved : Plan::Reserved
       Plan::Reserved.new(
         root: [GuestImports::NAME, GuestExports::BUILTINS, GuestExports::GUEST, Endpoints::NAME],
@@ -25,6 +29,8 @@ module Awsm::Bindgen
         exports: [GuestExports::BUILTINS, GuestExports::GUEST])
     end
 
+    # Emits root types, root imports/exports, imported and exported interface
+    # modules, and stream/future endpoint helpers into *output*.
     protected def write_root(output : Output) : Nil
       definitions = Output.new(@definitions)
       write_types(@plan.main, output)
@@ -43,6 +49,8 @@ module Awsm::Bindgen
       @endpoints.write(output)
     end
 
+    # Emits a module for *unit* into *output* with its type definitions, then
+    # yields to emit its imports or exports.
     private def write_module(unit : Unit, output : Output, & : ->) : Nil
       output.docs(unit.item.metadata)
       output.definition("module #{unit.scope.name}") do
@@ -51,10 +59,13 @@ module Awsm::Bindgen
       end
     end
 
+    # Emits guest type definitions for *unit* into *output*.
     private def write_types(unit : Unit, output : Output) : Nil
       GuestDefinitions.new(@plan, unit, output, @layouts, @endpoints).write
     end
 
+    # Builds a `GuestExports` writer for *unit* and its *functions*, writing
+    # Crystal modules to *output* and core export functions to *definitions*.
     private def exports(unit : Unit, functions : Array(WIT::Function), output : Output, definitions : Output) : GuestExports
       GuestExports.new(@plan, unit, functions, unit.key, output, definitions, @layouts, @endpoints, @symbols)
     end
@@ -79,7 +90,8 @@ module Awsm::Bindgen
       end
     end
 
-    # A byte in a string of the assembler, within one of Crystal.
+    # Escapes *byte* for an assembler `.ascii` directive embedded in a Crystal
+    # string literal.
     private def escape(byte : UInt8) : String
       char = byte.unsafe_chr
       return char.to_s if char.ascii_alphanumeric? || char.in?('-', '_', ':', '/', '.', '@', ' ')

@@ -13,7 +13,10 @@ module Awsm::Bindgen
     # and exported interfaces.
     record Reserved, root : Array(String), imports : Array(String), exports : Array(String)
 
+    # The WIT world being generated.
     getter world : WIT::World
+
+    # The root Crystal module scope for the generated world.
     getter root : Scope
 
     # The module for exported interfaces.
@@ -22,14 +25,21 @@ module Awsm::Bindgen
     # The items of the world itself.
     getter main : Unit
 
+    # Units for all imported interfaces of the world.
     getter imports = [] of Unit
+
+    # Units for all exported interfaces of the world.
     getter exports = [] of Unit
 
     # Functions that the world itself exports.
     getter functions : Array(WIT::Function)
 
-    # `external` names imported interfaces that something else provides, or their
-    # packages or namespaces.
+    # Plans all scopes and units for *world* under *module_name*, reserving names
+    # from *reserved*.
+    #
+    # *external* names imported interfaces that something else provides, or their
+    # packages or namespaces. Raises `ArgumentError` if an entry in *external*
+    # matches no imported interface.
     def initialize(@world : WIT::World, module_name : String, @reserved : Reserved, @external = [] of String)
       @root = Scope.new(module_name, nil, @reserved.root + ["Exports"])
       @packages = {} of {Scope, String} => Scope
@@ -106,24 +116,29 @@ module Awsm::Bindgen
       {type, unit}
     end
 
+    # Finds the unit in *units* corresponding to the non-inline *interface*, if any.
     private def find(units : Array(Unit), interface : WIT::Interface) : Unit?
       units.find { |unit| unit.item == interface && unit.key == interface.id }
     end
 
+    # Extracts the top-level functions from a world import or export map *items*.
     private def functions(items) : Array(WIT::Function)
       items.values.compact_map(&.as?(WIT::Function))
     end
 
+    # Extracts `{key, interface}` pairs from a world import or export map *items*.
     private def interfaces(items) : Array({String, WIT::Interface})
       items.compact_map { |key, item| {key, item.interface} if item.is_a?(WIT::InterfaceItem) }
     end
 
+    # Yields each imported and exported `{key, interface}` pair of the world.
     private def each_interface(& : String, WIT::Interface ->) : Nil
       {@world.imports, @world.exports}.each do |items|
         interfaces(items).each { |key, interface| yield key, interface }
       end
     end
 
+    # Returns the set of seen versions for *package*'s namespace and name.
     private def package_versions(package) : Set(String?)
       @versions[{package.namespace, package.name}] ||= Set(String?).new
     end
@@ -144,6 +159,8 @@ module Awsm::Bindgen
       interface.starts_with?(name) && {nil, ':', '/', '@'}.includes?(interface[name.size]?)
     end
 
+    # Allocates scopes and appends a `Unit` for each interface in *interfaces* at
+    # its corresponding parent scope and name in *places* into *units*.
     private def add(interfaces, places, units : Array(Unit), exported : Bool = false) : Nil
       interfaces.zip(places) do |(key, interface), (parent, name)|
         scope = parent.nested(name, exported ? @reserved.exports : @reserved.imports)
